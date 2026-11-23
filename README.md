@@ -141,6 +141,38 @@ python cli.py simulate-human COM-001
 ```
 Executes the synthetic human planner simulator to record baseline timings across the 8 investigation and scheduling stages.
 
+### Milestone 2: Operational Factory Tools Commands
+
+#### Inspect Disruption Details
+```powershell
+python cli.py disruption-details MAC-001-D1
+```
+Displays disruption type, affected resource, occurrence days, duration, withheld quantities, and severity.
+
+#### Identify Impacted Orders
+```powershell
+python cli.py affected-orders MAC-001-D1
+```
+Cross-references disruption events against product routings and BOMs to identify all affected production orders with explicit impact justifications.
+
+#### Query Material Inventory
+```powershell
+python cli.py inventory MAT-001
+```
+Displays inventory levels clearly broken down by Available Stock, Allocated / Reserved Stock, Net Free Stock, and Safety Stock Threshold.
+
+#### View Product Routing Sequence
+```powershell
+python cli.py routing PRD-001
+```
+Displays the 4 sequential manufacturing stages, eligible machine IDs, setup hours, and unit processing run-times.
+
+#### Evaluate Machine Status & Alternate Capacity
+```powershell
+python cli.py machine-details M-FAB-01 --disruption-id MAC-001-D1
+```
+Inspects nominal machine capacity, operational availability under disruption, and evaluates alternate machines in the same stage (distinguishing eligibility, availability, and capacity limits).
+
 ---
 
 ## Running Tests

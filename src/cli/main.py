@@ -14,6 +14,17 @@ from src.aps.adapter import DummyAPSAdapter
 from src.aps.models import APSInput
 from src.config import get_settings
 from src.data.repository import FactoryDataRepository
+from src.tools import (
+    EntityNotFoundError,
+    ToolValidationError,
+    check_alternate_capacity,
+    find_affected_orders,
+    get_disruption_details,
+    get_machine_details,
+    get_machine_status,
+    get_material_inventory,
+    get_routing_details,
+)
 from src.validation.validator import IndependentScheduleValidator
 
 app = typer.Typer(
@@ -238,6 +249,194 @@ def simulate_human(
     for entry in result["activity_log"]:
         t_table.add_row(entry["stage"], entry["status"], str(entry["duration_seconds"]))
     console.print(t_table)
+
+
+@app.command()
+def disruption_details(
+    disruption_id: str = typer.Argument(..., help="Disruption identifier (e.g. MAC-001-D1, MAT-001-D1)")
+) -> None:
+    """Retrieve detailed information for a specific disruption event."""
+    try:
+        d = get_disruption_details(disruption_id)
+    except (EntityNotFoundError, ToolValidationError) as exc:
+        rprint(f"[bold red]Error:[/bold red] {exc}")
+        raise typer.Exit(code=1)
+
+    rprint(Panel(
+        f"[bold]Disruption ID:[/bold] {d.disruption_id}\n"
+        f"[bold]Scenario:[/bold] {d.scenario} | [bold]Type:[/bold] {d.disruption_type} | [bold]Severity:[/bold] {d.severity}\n"
+        f"{d.description}",
+        title="Disruption Event Details"
+    ))
+
+    table = Table(box=None)
+    table.add_column("Property", style="bold green")
+    table.add_column("Value", style="yellow")
+    table.add_row("Affected Machine", d.affected_machine_id or "None")
+    table.add_row("Affected Material", d.affected_material_id or "None")
+    table.add_row("Occurrence Window", f"Day {d.start_day} to Day {d.end_day} ({d.duration_days} working day(s))")
+    table.add_row("Withheld Quantity", f"{d.withheld_quantity}" if d.withheld_quantity else "0")
+    table.add_row("Demand Surge Fraction", f"+{d.demand_surge_fraction*100:.0f}%" if d.demand_surge_fraction else "0%")
+    console.print(table)
+
+
+@app.command()
+def affected_orders(
+    disruption_id: str = typer.Argument(..., help="Disruption identifier (e.g. MAC-001-D1, MAT-001-D1)")
+) -> None:
+    """Identify and explain all production orders impacted by a disruption."""
+    try:
+        report = find_affected_orders(disruption_id)
+    except (EntityNotFoundError, ToolValidationError) as exc:
+        rprint(f"[bold red]Error:[/bold red] {exc}")
+        raise typer.Exit(code=1)
+
+    rprint(Panel(
+        f"[bold]{report.summary}[/bold]\n"
+        f"Affected Products: {', '.join(report.affected_product_ids)}",
+        title=f"Impacted Orders Report ({report.disruption_id})"
+    ))
+
+    if not report.affected_orders:
+        rprint("[green]No planned orders are impacted by this disruption.[/green]")
+        return
+
+    table = Table(title="Impacted Production Orders", box=None)
+    table.add_column("Order ID", style="bold")
+    table.add_column("Product", style="cyan")
+    table.add_column("Qty", style="magenta")
+    table.add_column("Prio", style="yellow")
+    table.add_column("Due Day", style="white")
+    table.add_column("Impact Reason", style="dim")
+
+    for o in report.affected_orders:
+        table.add_row(
+            o.order_id,
+            o.product_id,
+            str(o.quantity),
+            str(o.priority),
+            f"Day {o.due_day}",
+            o.impact_reason,
+        )
+    console.print(table)
+
+
+@app.command()
+def inventory(
+    material_id: str = typer.Argument(..., help="Raw material identifier (e.g. MAT-001 to MAT-012)")
+) -> None:
+    """Query material stock position, clearly showing available, reserved, and safety stock."""
+    try:
+        inv = get_material_inventory(material_id)
+    except (EntityNotFoundError, ToolValidationError) as exc:
+        rprint(f"[bold red]Error:[/bold red] {exc}")
+        raise typer.Exit(code=1)
+
+    status_tag = "[bold red]BELOW SAFETY STOCK[/bold red]" if inv.is_below_safety_stock else "[bold green]HEALTHY[/bold green]"
+    rprint(Panel(
+        f"[bold]{inv.material_name} ({inv.material_id})[/bold]\n"
+        f"Warehouse: {inv.warehouse_id} | Supplier: {inv.supplier_id} | Lead Time: {inv.nominal_lead_time_days} days\n"
+        f"Inventory Status: {status_tag}",
+        title="Material Inventory Status"
+    ))
+
+    table = Table(box=None)
+    table.add_column("Stock Metric", style="bold green")
+    table.add_column("Quantity", style="yellow")
+    table.add_row("Total Available Stock", f"{inv.available_quantity:.2f} {inv.unit_of_measure}")
+    table.add_row("Reserved Stock (Allocated)", f"{inv.reserved_quantity:.2f} {inv.unit_of_measure}")
+    table.add_row("Net Free Stock (Uncommitted)", f"[bold]{inv.free_quantity:.2f}[/bold] {inv.unit_of_measure}")
+    table.add_row("Safety Stock Threshold", f"{inv.safety_stock_quantity:.2f} {inv.unit_of_measure}")
+    console.print(table)
+
+
+@app.command()
+def routing(
+    product_id: str = typer.Argument(..., help="Finished product identifier (e.g. PRD-001, PRD-002, PRD-003)")
+) -> None:
+    """Inspect product routing steps, process times, and eligible machine resources."""
+    try:
+        steps = get_routing_details(product_id)
+    except (EntityNotFoundError, ToolValidationError) as exc:
+        rprint(f"[bold red]Error:[/bold red] {exc}")
+        raise typer.Exit(code=1)
+
+    table = Table(title=f"Manufacturing Routing for {product_id}", box=None)
+    table.add_column("Seq", style="bold")
+    table.add_column("Production Stage", style="cyan")
+    table.add_column("Eligible Machines", style="yellow")
+    table.add_column("Setup (h)", style="white")
+    table.add_column("Run (h/unit)", style="magenta")
+    table.add_column("Parallel Allowed", style="dim")
+
+    for s in steps:
+        table.add_row(
+            str(s.sequence),
+            s.production_stage,
+            ", ".join(s.eligible_machine_ids),
+            f"{s.setup_hours:.2f}",
+            f"{s.processing_hours_per_unit:.2f}",
+            "Yes" if s.parallel_operation_allowed else "No",
+        )
+    console.print(table)
+
+
+@app.command()
+def machine_details(
+    machine_id: str = typer.Argument(..., help="Machine identifier (e.g. M-FAB-01, M-ASM-01)"),
+    disruption_id: Optional[str] = typer.Option(None, help="Optional disruption ID to evaluate impact for"),
+) -> None:
+    """Inspect machine configuration, operational status, and evaluate alternate capacity."""
+    try:
+        m = get_machine_details(machine_id)
+        status = get_machine_status(machine_id, disruption_id)
+        alt_report = check_alternate_capacity(machine_id, disruption_id)
+    except (EntityNotFoundError, ToolValidationError) as exc:
+        rprint(f"[bold red]Error:[/bold red] {exc}")
+        raise typer.Exit(code=1)
+
+    status_str = f"[bold green]{status.current_status.upper()}[/bold green]" if status.is_operational else f"[bold red]{status.current_status.upper()}[/bold red]"
+    rprint(Panel(
+        f"[bold]{m.machine_name} ({m.machine_id})[/bold]\n"
+        f"Production Stage: {m.production_stage} | Operational Status: {status_str}\n"
+        f"Status Note: {status.notes}",
+        title="Machine Resource Profile"
+    ))
+
+    table = Table(title="Machine Configuration & Nominal Capacity", box=None)
+    table.add_column("Parameter", style="bold green")
+    table.add_column("Value", style="yellow")
+    table.add_row("Shifts per Working Day", str(m.shifts_per_working_day))
+    table.add_row("Nominal Daily Capacity", f"{m.nominal_daily_capacity_hours} hours/day")
+    table.add_row("5-Day Horizon Working Limit", f"{m.total_horizon_capacity_hours} hours total")
+    table.add_row("Availability Days", f"Day {m.availability_start_day} to Day {m.availability_end_day}")
+    console.print(table)
+    rprint("")
+
+    # Alternate Capacity Evaluation
+    rprint(Panel(
+        f"[bold]{alt_report.summary}[/bold]\n\n"
+        f"[dim]Data Limitation Notice: {alt_report.data_limitations}[/dim]",
+        title=f"Alternate Capacity Evaluation for {m.production_stage}"
+    ))
+
+    if alt_report.alternate_machines:
+        alt_table = Table(title="Alternate Machines in Same Stage", box=None)
+        alt_table.add_column("Machine ID", style="bold")
+        alt_table.add_column("Eligible?", style="cyan")
+        alt_table.add_column("Available?", style="magenta")
+        alt_table.add_column("Daily Cap", style="yellow")
+        alt_table.add_column("Status / Notes", style="dim")
+
+        for alt in alt_report.alternate_machines:
+            alt_table.add_row(
+                alt.machine_id,
+                "[green]Yes[/green]" if alt.is_eligible else "[red]No[/red]",
+                "[green]Yes[/green]" if alt.is_available else "[red]No[/red]",
+                f"{alt.estimated_daily_capacity_hours}h",
+                alt.status_notes,
+            )
+        console.print(alt_table)
 
 
 if __name__ == "__main__":
