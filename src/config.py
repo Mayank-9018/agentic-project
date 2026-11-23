@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     # Storage Settings (Local Prototype)
     sqlite_db_path: Path = Path("data/workflow_checkpoints.db")
     chroma_persist_dir: Path = Path("data/chroma_db")
+    kg_persist_path: Path = Path("data/knowledge_graph.json")
 
     # Observability Settings
     enable_observability: bool = False

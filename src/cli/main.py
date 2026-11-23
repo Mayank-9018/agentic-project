@@ -14,6 +14,7 @@ from src.aps.adapter import DummyAPSAdapter
 from src.aps.models import APSInput
 from src.config import get_settings
 from src.data.repository import FactoryDataRepository
+from src.kg import get_knowledge_graph
 from src.tools import (
     EntityNotFoundError,
     ToolValidationError,
@@ -437,6 +438,290 @@ def machine_details(
                 alt.status_notes,
             )
         console.print(alt_table)
+
+
+# ==============================================================================
+# Knowledge Graph (NetworkX) Commands
+# ==============================================================================
+
+@app.command()
+def kg_build(
+    format: str = typer.Option("json", help="Serialization format: 'json' (default) or 'graphml'"),
+    force: bool = typer.Option(True, help="Force rebuild from scratch"),
+) -> None:
+    """Construct the factory Knowledge Graph using NetworkX and save it locally."""
+    rprint(f"[cyan]Building factory Knowledge Graph from master datasets...[/cyan]")
+    kg = get_knowledge_graph()
+    meta = kg.build(force_rebuild=force)
+    saved_path = kg.save(format=format)
+
+    rprint(Panel(
+        f"[bold green]Knowledge Graph Built & Persisted Successfully[/bold green]\n"
+        f"Saved Location: {saved_path}\n"
+        f"Scale: {meta.node_count} nodes, {meta.edge_count} directed edges\n"
+        f"Factory ID: {meta.factory_id} | Timestamp: {meta.built_at}",
+        title="Knowledge Graph Status"
+    ))
+
+    # Entity breakdown table
+    e_table = Table(title="Entities (Nodes) in Knowledge Graph", box=None)
+    e_table.add_column("Entity Type", style="bold cyan")
+    e_table.add_column("Count", style="yellow")
+    for etype, count in sorted(meta.entity_counts.items(), key=lambda x: -x[1]):
+        e_table.add_row(etype, str(count))
+    console.print(e_table)
+    rprint("")
+
+    # Relationship breakdown table
+    r_table = Table(title="Relationships (Directed Edges) in Knowledge Graph", box=None)
+    r_table.add_column("Relationship Type", style="bold green")
+    r_table.add_column("Count", style="magenta")
+    for rel, count in sorted(meta.relationship_counts.items(), key=lambda x: -x[1]):
+        r_table.add_row(rel, str(count))
+    console.print(r_table)
+
+
+@app.command()
+def kg_status() -> None:
+    """Inspect the status and metadata of the local NetworkX Knowledge Graph."""
+    kg = get_knowledge_graph()
+    status_report = kg.status()
+
+    rprint("\n[bold cyan]=== Factory Knowledge Graph Status ===[/bold cyan]\n")
+    table = Table(box=None)
+    table.add_column("Property", style="bold green")
+    table.add_column("Value", style="yellow")
+
+    table.add_row("Graph In-Memory", "[green]Loaded[/green]" if status_report.is_built else "[dim]Not in memory[/dim]")
+    table.add_row("Persisted to Disk", f"[green]Yes ({status_report.graph_path})[/green]" if status_report.is_persisted else "[yellow]No local file[/yellow]")
+    table.add_row("Total Node Count", str(status_report.node_count))
+    table.add_row("Total Edge Count", str(status_report.edge_count))
+
+    if status_report.metadata:
+        table.add_row("Factory Origin", status_report.metadata.factory_id)
+        table.add_row("Last Built At", status_report.metadata.built_at)
+        table.add_row("Source Dataset", status_report.metadata.source_dataset_path)
+
+    console.print(table)
+
+
+@app.command()
+def kg_machine(
+    machine_id: str = typer.Argument(..., help="Machine identifier (e.g. M-FAB-01, M-ASM-01)")
+) -> None:
+    """Trace topological impact of a machine on routing operations, products, and orders."""
+    kg = get_knowledge_graph()
+    try:
+        res = kg.query_machine_impact(machine_id)
+    except (EntityNotFoundError, ToolValidationError) as exc:
+        rprint(f"[bold red]Error:[/bold red] {exc}")
+        raise typer.Exit(code=1)
+
+    rprint(Panel(
+        f"[bold]{res.summary}[/bold]",
+        title=f"Machine Impact Analysis ({res.machine_id})"
+    ))
+
+    # Requiring operations
+    if res.requiring_operations:
+        op_table = Table(title="Routing Operations Requiring this Machine", box=None)
+        op_table.add_column("Operation", style="bold cyan")
+        op_table.add_column("Product", style="yellow")
+        op_table.add_column("Stage", style="white")
+        op_table.add_column("Setup (h)", style="magenta")
+        op_table.add_column("Run (h/unit)", style="magenta")
+        for op in res.requiring_operations:
+            op_table.add_row(
+                op["operation_id"],
+                op["product_id"],
+                op["stage"],
+                f"{op['setup_hours']:.2f}",
+                f"{op['run_hours_per_unit']:.2f}",
+            )
+        console.print(op_table)
+        rprint("")
+
+    # Affected orders
+    if res.affected_orders:
+        o_table = Table(title=f"Affected Production Orders ({len(res.affected_orders)} total)", box=None)
+        o_table.add_column("Order ID", style="bold")
+        o_table.add_column("Product", style="cyan")
+        o_table.add_column("Qty", style="magenta")
+        o_table.add_column("Priority", style="yellow")
+        o_table.add_column("Due Day", style="white")
+        for o in res.affected_orders[:10]:
+            o_table.add_row(o["order_id"], o["product_id"], str(o["quantity"]), str(o["priority"]), f"Day {o['due_day']}")
+        console.print(o_table)
+        if len(res.affected_orders) > 10:
+            rprint(f"[dim]... and {len(res.affected_orders) - 10} more orders.[/dim]")
+
+
+@app.command()
+def kg_material(
+    material_id: str = typer.Argument(..., help="Material identifier (e.g. MAT-001, MAT-002)")
+) -> None:
+    """Analyze BOM dependencies, supplier sourcing, and downstream order demand for a material."""
+    kg = get_knowledge_graph()
+    try:
+        res = kg.query_material_dependencies(material_id)
+    except (EntityNotFoundError, ToolValidationError) as exc:
+        rprint(f"[bold red]Error:[/bold red] {exc}")
+        raise typer.Exit(code=1)
+
+    rprint(Panel(
+        f"[bold]{res.summary}[/bold]",
+        title=f"Material Dependency Analysis ({res.material_id})"
+    ))
+
+    # Products requiring
+    p_table = Table(title="Products Requiring this Material via BOM", box=None)
+    p_table.add_column("Product ID", style="bold cyan")
+    p_table.add_column("Name", style="white")
+    p_table.add_column("BOM Qty per Unit", style="yellow")
+    for p in res.dependent_products:
+        p_table.add_row(p["product_id"], p["product_name"], f"{p['quantity_per_finished_unit']} {res.unit_of_measure}")
+    console.print(p_table)
+    rprint("")
+
+    # Demanding orders
+    o_table = Table(title=f"Orders Demanding this Material (Total: {res.total_demanded_quantity} {res.unit_of_measure})", box=None)
+    o_table.add_column("Order ID", style="bold")
+    o_table.add_column("Product", style="cyan")
+    o_table.add_column("Order Qty", style="magenta")
+    o_table.add_column("Material Demanded", style="yellow")
+    o_table.add_column("Due Day", style="white")
+    for o in res.dependent_orders[:10]:
+        o_table.add_row(o["order_id"], o["product_id"], str(o["order_quantity"]), f"{o['material_demanded']} {res.unit_of_measure}", f"Day {o['due_day']}")
+    console.print(o_table)
+    if len(res.dependent_orders) > 10:
+        rprint(f"[dim]... and {len(res.dependent_orders) - 10} more orders.[/dim]")
+
+
+@app.command()
+def kg_product(
+    product_id: str = typer.Argument(..., help="Product identifier (e.g. PRD-001, PRD-002, PRD-003)")
+) -> None:
+    """Inspect full product architecture: required materials, routing sequence, machines, and orders."""
+    kg = get_knowledge_graph()
+    try:
+        res = kg.query_product_dependencies(product_id)
+    except (EntityNotFoundError, ToolValidationError) as exc:
+        rprint(f"[bold red]Error:[/bold red] {exc}")
+        raise typer.Exit(code=1)
+
+    rprint(Panel(
+        f"[bold]{res.summary}[/bold]\n"
+        f"Product Name: {res.product_name} | Family: {res.product_family} | Std Lot Size: {res.standard_lot_size}",
+        title=f"Product Architectural Footprint ({res.product_id})"
+    ))
+
+    # Required materials
+    m_table = Table(title="Bill of Materials", box=None)
+    m_table.add_column("Material ID", style="bold cyan")
+    m_table.add_column("Name", style="white")
+    m_table.add_column("Qty / Unit", style="yellow")
+    m_table.add_column("Supplier", style="magenta")
+    for m in res.required_materials:
+        m_table.add_row(m["material_id"], m["material_name"], f"{m['quantity_per_unit']} {m['unit_of_measure']}", m["supplier_id"])
+    console.print(m_table)
+    rprint("")
+
+    # Routing stages
+    r_table = Table(title="Sequential Routing Stages & Eligible Machines", box=None)
+    r_table.add_column("Seq", style="bold")
+    r_table.add_column("Production Stage", style="cyan")
+    r_table.add_column("Eligible Machines", style="yellow")
+    r_table.add_column("Setup (h)", style="magenta")
+    r_table.add_column("Run (h/unit)", style="magenta")
+    for r in res.routing_operations:
+        r_table.add_row(
+            str(r["sequence"]),
+            r["stage"],
+            ", ".join(r["eligible_machines"]),
+            f"{r['setup_hours']:.2f}",
+            f"{r['run_hours_per_unit']:.2f}",
+        )
+    console.print(r_table)
+
+
+@app.command()
+def kg_order(
+    order_id: str = typer.Argument(..., help="Production order identifier (e.g. ORD-001, ORD-002)")
+) -> None:
+    """Trace multi-hop structural footprint for a production order."""
+    kg = get_knowledge_graph()
+    try:
+        res = kg.query_order_dependencies(order_id)
+    except (EntityNotFoundError, ToolValidationError) as exc:
+        rprint(f"[bold red]Error:[/bold red] {exc}")
+        raise typer.Exit(code=1)
+
+    rprint(Panel(
+        f"[bold]{res.summary}[/bold]\n"
+        f"Product: {res.product_name} ({res.product_id}) | Qty: {res.quantity} | Due: Day {res.due_day} | Priority: {res.priority}",
+        title=f"Order Multi-Hop Footprint ({res.order_id})"
+    ))
+
+    # Materials scaled to order
+    m_table = Table(title="Scaled Material Requirements", box=None)
+    m_table.add_column("Material", style="bold cyan")
+    m_table.add_column("Name", style="white")
+    m_table.add_column("Total Needed", style="yellow")
+    for m in res.required_materials:
+        m_table.add_row(m["material_id"], m["material_name"], f"{m['quantity_needed']} {m['unit_of_measure']}")
+    console.print(m_table)
+    rprint("")
+
+    # Operations
+    o_table = Table(title="Order Operation Execution Sequence", box=None)
+    o_table.add_column("Operation", style="bold")
+    o_table.add_column("Stage", style="cyan")
+    o_table.add_column("Eligible Machines", style="yellow")
+    o_table.add_column("Work Hours", style="magenta")
+    for op in res.routing_operations:
+        o_table.add_row(
+            op["operation_id"],
+            op["stage"],
+            ", ".join(op["eligible_machines"]),
+            f"{op['required_processing_hours']}h",
+        )
+    console.print(o_table)
+
+
+@app.command()
+def kg_disruption(
+    disruption_id: str = typer.Argument(..., help="Disruption identifier (e.g. MAC-001-D1, MAT-001-D1)")
+) -> None:
+    """Trace multi-hop disruption propagation paths and downstream impact explanations."""
+    kg = get_knowledge_graph()
+    try:
+        res = kg.query_disruption_impact(disruption_id)
+    except (EntityNotFoundError, ToolValidationError) as exc:
+        rprint(f"[bold red]Error:[/bold red] {exc}")
+        raise typer.Exit(code=1)
+
+    rprint(Panel(
+        f"[bold]{res.summary}[/bold]\n"
+        f"Target: {res.target_entity_id} ({res.target_entity_type}) | Window: Day {res.start_day}-{res.end_day} | Severity: {res.severity}",
+        title=f"Disruption Propagation Analysis ({res.disruption_id})"
+    ))
+
+    # Representative Paths
+    p_table = Table(title="Topological Propagation Paths", box=None)
+    p_table.add_column("Path", style="dim cyan")
+    for p in res.relationship_paths:
+        p_table.add_row(p)
+    console.print(p_table)
+    rprint("")
+
+    # Explanations
+    e_table = Table(title=f"Impact Explanations ({len(res.explanations)} total)", box=None)
+    e_table.add_column("Order Impact Rationale", style="yellow")
+    for exp in res.explanations[:10]:
+        e_table.add_row(exp)
+    console.print(e_table)
+    if len(res.explanations) > 10:
+        rprint(f"[dim]... and {len(res.explanations) - 10} more affected orders.[/dim]")
 
 
 if __name__ == "__main__":

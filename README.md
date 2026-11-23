@@ -175,6 +175,52 @@ Inspects nominal machine capacity, operational availability under disruption, an
 
 ---
 
+### Milestone 3: Knowledge Graph (NetworkX) Commands
+
+#### Build & Persist the Factory Knowledge Graph
+```powershell
+python cli.py kg-build --format json
+```
+Constructs the directed NetworkX Knowledge Graph (350 nodes, 463 edges) from factory master data and persists it to `data/knowledge_graph.json`. Supports `--format graphml` as well.
+
+#### Check Knowledge Graph Status & Entity Counts
+```powershell
+python cli.py kg-status
+```
+Inspects graph scale, entity node counts (Machines, Products, Materials, Suppliers, Orders, Operations, Disruptions), and edge relationship distributions.
+
+#### Machine Impact Analysis
+```powershell
+python cli.py kg-machine M-FAB-01
+```
+Traces all routing operations requiring `M-FAB-01`, catalog products using them, and all 25 affected production orders, along with eligible alternate machines (`M-FAB-02`).
+
+#### Material Dependency Analysis
+```powershell
+python cli.py kg-material MAT-001
+```
+Traces BOM usages, component supplier (`SUP-001`), dependent products, and all demanding orders with total demanded material volume.
+
+#### Product Architecture Footprint
+```powershell
+python cli.py kg-product PRD-001
+```
+Displays product Bill of Materials, sequential routing operations, eligible machines per stage, and planned orders.
+
+#### Order Multi-Hop Footprint
+```powershell
+python cli.py kg-order ORD-001
+```
+Traces order quantity scaled BOM material requirements, sequential routing execution steps, and eligible machine alternatives.
+
+#### Multi-Hop Disruption Impact Tracing
+```powershell
+python cli.py kg-disruption MAC-001-D1
+```
+Traces multi-hop propagation paths from disruption events to machines/materials, through operations and products, down to individual planned production orders with human-readable impact explanations.
+
+---
+
 ## Running Tests
 
 Run the newly implemented test suite:

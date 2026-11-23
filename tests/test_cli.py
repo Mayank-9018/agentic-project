@@ -65,6 +65,48 @@ class CLITests(unittest.TestCase):
         self.assertIn("Alternate Machines in Same Stage", result.output)
         self.assertIn("M-FAB-02", result.output)
 
+    def test_kg_build_command(self):
+        result = runner.invoke(app, ["kg-build"])
+        self.assertEqual(result.exit_code, 0)
+        self.assertIn("Knowledge Graph Built & Persisted Successfully", result.output)
+        self.assertIn("350 nodes", result.output)
+
+    def test_kg_status_command(self):
+        result = runner.invoke(app, ["kg-status"])
+        self.assertEqual(result.exit_code, 0)
+        self.assertIn("Factory Knowledge Graph Status", result.output)
+        self.assertIn("350", result.output)
+
+    def test_kg_machine_command(self):
+        result = runner.invoke(app, ["kg-machine", "M-FAB-01"])
+        self.assertEqual(result.exit_code, 0)
+        self.assertIn("M-FAB-01", result.output)
+        self.assertIn("M-FAB-02", result.output)
+
+    def test_kg_material_command(self):
+        result = runner.invoke(app, ["kg-material", "MAT-001"])
+        self.assertEqual(result.exit_code, 0)
+        self.assertIn("MAT-001", result.output)
+        self.assertIn("Copper busbar", result.output)
+
+    def test_kg_product_command(self):
+        result = runner.invoke(app, ["kg-product", "PRD-001"])
+        self.assertEqual(result.exit_code, 0)
+        self.assertIn("PRD-001", result.output)
+        self.assertIn("Motor Control Panel", result.output)
+
+    def test_kg_order_command(self):
+        result = runner.invoke(app, ["kg-order", "ORD-001"])
+        self.assertEqual(result.exit_code, 0)
+        self.assertIn("ORD-001", result.output)
+        self.assertIn("PRD-001", result.output)
+
+    def test_kg_disruption_command(self):
+        result = runner.invoke(app, ["kg-disruption", "MAC-001-D1"])
+        self.assertEqual(result.exit_code, 0)
+        self.assertIn("MAC-001-D1", result.output)
+        self.assertIn("M-FAB-01", result.output)
+
 
 if __name__ == "__main__":
     unittest.main()
