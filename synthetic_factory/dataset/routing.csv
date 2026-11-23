@@ -1,0 +1,13 @@
+routing_id,product_id,sequence,production_stage,eligible_machine_ids,processing_hours_per_unit,setup_hours,parallel_operation_allowed
+RT-001-1,PRD-001,1,cutting_preparation,M-CUT-01|M-CUT-02,0.5,0.5,false
+RT-001-2,PRD-001,2,fabrication_machining,M-FAB-01|M-FAB-02,0.8,0.65,false
+RT-001-3,PRD-001,3,assembly,M-ASM-01,1.2,0.8,false
+RT-001-4,PRD-001,4,testing_finishing,M-TST-01,0.35,0.95,false
+RT-002-1,PRD-002,1,cutting_preparation,M-CUT-01|M-CUT-02,0.4,0.5,false
+RT-002-2,PRD-002,2,fabrication_machining,M-FAB-01|M-FAB-02,0.65,0.65,false
+RT-002-3,PRD-002,3,assembly,M-ASM-01,0.9,0.8,false
+RT-002-4,PRD-002,4,testing_finishing,M-TST-01,0.3,0.95,false
+RT-003-1,PRD-003,1,cutting_preparation,M-CUT-01|M-CUT-02,0.25,0.5,false
+RT-003-2,PRD-003,2,fabrication_machining,M-FAB-01|M-FAB-02,0.35,0.65,false
+RT-003-3,PRD-003,3,assembly,M-ASM-01,0.45,0.8,false
+RT-003-4,PRD-003,4,testing_finishing,M-TST-01,0.2,0.95,false

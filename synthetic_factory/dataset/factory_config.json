@@ -1,0 +1,36 @@
+{
+  "factory_id": "IN-ELEC-01",
+  "factory_description": "Hypothetical Indian industrial electrical components make-to-stock hybrid flow shop",
+  "seed": 20261107,
+  "currency": "INR",
+  "timezone": "Asia/Kolkata",
+  "planning_horizon_working_days": 5,
+  "shifts_per_working_day": 2,
+  "hours_per_shift": 8,
+  "planning_horizon_hours": 80,
+  "production_stages": [
+    "cutting_preparation",
+    "fabrication_machining",
+    "assembly",
+    "testing_finishing"
+  ],
+  "product_families": [
+    "motor_control_panel",
+    "distribution_board",
+    "circuit_breaker_assembly"
+  ],
+  "machine_count": 6,
+  "material_count": 12,
+  "baseline_production_order_count": 25,
+  "disruption_scenarios": [
+    "machine_breakdown",
+    "material_shortage",
+    "demand_surge",
+    "combined"
+  ],
+  "experiment_cases_per_scenario": 30,
+  "paired_experiment_case_count": 120,
+  "case_seeds": "seed + paired_index; same paired_index across scenarios",
+  "units_and_times": "Quantities use material-specific UOM; times in working hours/days.",
+  "generator_scope": "Data generation only; no agent or scheduling engine."
+}

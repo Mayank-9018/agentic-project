@@ -1,0 +1,4 @@
+product_id,product_name,product_family,route_stages,standard_lot_size,unit,notes
+PRD-001,Motor Control Panel,motor_control_panel,cutting_preparation|fabrication_machining|assembly|testing_finishing,5,finished units,Hypothetical product
+PRD-002,Distribution Board,distribution_board,cutting_preparation|fabrication_machining|assembly|testing_finishing,4,finished units,Hypothetical product
+PRD-003,Circuit Breaker Assembly,circuit_breaker_assembly,cutting_preparation|fabrication_machining|assembly|testing_finishing,3,finished units,Hypothetical product

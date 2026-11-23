@@ -1,0 +1,26 @@
+order_id,product_id,product_family,quantity,priority,release_day,due_day,status,completed_quantity,customer_region
+ORD-001,PRD-001,motor_control_panel,18,5,4,4,planned,0,Tamil Nadu
+ORD-002,PRD-002,distribution_board,10,2,5,5,planned,0,Maharashtra
+ORD-003,PRD-003,circuit_breaker_assembly,10,2,5,5,planned,0,Maharashtra
+ORD-004,PRD-001,motor_control_panel,16,3,3,5,planned,0,Karnataka
+ORD-005,PRD-002,distribution_board,11,1,5,5,planned,0,Karnataka
+ORD-006,PRD-003,circuit_breaker_assembly,3,1,3,3,planned,0,Gujarat
+ORD-007,PRD-001,motor_control_panel,10,4,2,5,planned,0,Gujarat
+ORD-008,PRD-002,distribution_board,7,4,3,3,planned,0,Maharashtra
+ORD-009,PRD-003,circuit_breaker_assembly,12,3,1,4,planned,0,Karnataka
+ORD-010,PRD-001,motor_control_panel,7,4,5,5,planned,0,Karnataka
+ORD-011,PRD-002,distribution_board,13,5,2,2,planned,0,Maharashtra
+ORD-012,PRD-003,circuit_breaker_assembly,9,5,2,4,planned,0,Maharashtra
+ORD-013,PRD-001,motor_control_panel,5,3,3,4,planned,0,Maharashtra
+ORD-014,PRD-002,distribution_board,14,4,4,5,planned,0,Maharashtra
+ORD-015,PRD-003,circuit_breaker_assembly,11,1,1,3,planned,0,Gujarat
+ORD-016,PRD-001,motor_control_panel,8,4,5,5,planned,0,Karnataka
+ORD-017,PRD-002,distribution_board,7,1,3,4,planned,0,Tamil Nadu
+ORD-018,PRD-003,circuit_breaker_assembly,12,4,1,3,planned,0,Gujarat
+ORD-019,PRD-001,motor_control_panel,16,3,2,5,planned,0,Gujarat
+ORD-020,PRD-002,distribution_board,12,2,3,4,planned,0,Maharashtra
+ORD-021,PRD-003,circuit_breaker_assembly,3,5,5,5,planned,0,Gujarat
+ORD-022,PRD-001,motor_control_panel,12,5,3,4,planned,0,Maharashtra
+ORD-023,PRD-002,distribution_board,10,4,4,5,planned,0,Gujarat
+ORD-024,PRD-003,circuit_breaker_assembly,7,3,3,5,planned,0,Karnataka
+ORD-025,PRD-001,motor_control_panel,7,3,2,4,planned,0,Karnataka

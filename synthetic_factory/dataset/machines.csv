@@ -1,0 +1,7 @@
+machine_id,machine_name,production_stage,capacity_hours_per_shift,shifts_per_working_day,availability_start_day,availability_end_day,status
+M-CUT-01,Cutting and preparation cell 1,cutting_preparation,16,2,1,5,available
+M-CUT-02,Cutting and preparation cell 2,cutting_preparation,16,2,1,5,available
+M-FAB-01,CNC fabrication cell 1,fabrication_machining,16,2,1,5,available
+M-FAB-02,CNC fabrication cell 2,fabrication_machining,16,2,1,5,available
+M-ASM-01,Electrical assembly station,assembly,16,2,1,5,available
+M-TST-01,Testing and finishing station,testing_finishing,16,2,1,5,available

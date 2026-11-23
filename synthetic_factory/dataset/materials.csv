@@ -1,0 +1,13 @@
+material_id,material_name,unit_of_measure,nominal_lead_time_working_days,supplier_id
+MAT-001,Copper busbar,kg,12,SUP-001
+MAT-002,CRCA steel sheet,sheet,14,SUP-002
+MAT-003,Stainless steel fasteners,pack,8,SUP-003
+MAT-004,Polycarbonate insulation sheet,sheet,10,SUP-004
+MAT-005,Power contactor,each,18,SUP-005
+MAT-006,Molded case circuit breaker,each,21,SUP-006
+MAT-007,Miniature circuit breaker,each,16,SUP-007
+MAT-008,Copper control wire,m,9,SUP-008
+MAT-009,Terminal block,each,7,SUP-009
+MAT-010,DIN mounting rail,m,8,SUP-010
+MAT-011,Powder coating compound,kg,11,SUP-011
+MAT-012,Voltage sensing relay,each,16,SUP-012
