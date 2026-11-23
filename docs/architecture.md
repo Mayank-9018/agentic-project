@@ -189,16 +189,18 @@ sequenceDiagram
 ```mermaid
 flowchart LR
     M1["Milestone 1:<br/>Inspection & Foundation<br/>(COMPLETED)"]
-    M2["Milestone 2:<br/>Knowledge Graph &<br/>RAG Engine"]
-    M3["Milestone 3:<br/>LangGraph Workflow &<br/>Gemini Flash-Lite Agent"]
-    M4["Milestone 4:<br/>Human Approval UI &<br/>Interactive Loop"]
-    M5["Milestone 5:<br/>Evaluation Benchmark &<br/>Simulator Comparison"]
+    M2["Milestone 2:<br/>Operational Tool Layer<br/>(COMPLETED)"]
+    M3["Milestone 3:<br/>NetworkX Knowledge Graph<br/>(COMPLETED)"]
+    M4["Milestone 4:<br/>Local ChromaDB RAG<br/>(COMPLETED)"]
+    M5["Milestone 5:<br/>LangGraph & Gemini Agent<br/>(UPCOMING)"]
+    M6["Milestone 6:<br/>Human Approval & Evals<br/>(UPCOMING)"]
 
-    M1 --> M2 --> M3 --> M4 --> M5
+    M1 --> M2 --> M3 --> M4 --> M5 --> M6
 ```
 
-1. **Milestone 1 (Current):** Project inspection, architecture foundation, repository layer, APS adapter, schedule validator, human approval protocol, and Typer CLI.
-2. **Milestone 2:** Knowledge Graph construction with NetworkX; local ChromaDB vector store for disruption playbooks and historical case retrieval.
-3. **Milestone 3:** Full LangGraph StateGraph implementation with Gemini 2.0 Flash-Lite integration and structured tool usage.
-4. **Milestone 4:** Rich human-in-the-loop approval workflow with modification feedback loops and checkpoint resumption.
-5. **Milestone 5:** Evaluation benchmark comparing AI agent response times and schedule quality against the 120 synthetic cases in `human_planner_simulator.py`.
+1. **Milestone 1 (Completed):** Project inspection, architecture foundation, repository layer, APS adapter, schedule validator, human approval protocol, and Typer CLI.
+2. **Milestone 2 (Completed):** Read-only operational factory tool layer (15 typed functions across disruptions, machines, inventory, routing, and alternate capacity).
+3. **Milestone 3 (Completed):** NetworkX Knowledge Graph (350 nodes, 463 edges, multi-hop topological traversal, JSON/GraphML serialization, 7 CLI query commands).
+4. **Milestone 4 (Completed):** Local ChromaDB RAG retrieval layer (multi-format loaders for MD, TXT, PDF, DOCX, section-aware recursive chunker, local ONNX/deterministic CPU embeddings, persistent collection, relevance thresholding, and CLI tools).
+5. **Milestone 5 (Upcoming):** LangGraph StateGraph orchestration and Google Gemini Flash-Lite agent integration.
+6. **Milestone 6 (Upcoming):** Interactive human approval governance and benchmark evaluation comparing against the 120 synthetic cases in `human_planner_simulator.py`.

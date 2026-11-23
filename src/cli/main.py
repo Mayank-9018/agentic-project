@@ -15,6 +15,13 @@ from src.aps.models import APSInput
 from src.config import get_settings
 from src.data.repository import FactoryDataRepository
 from src.kg import get_knowledge_graph
+from src.rag.store import ChromaStoreManager
+from src.rag.tools import (
+    get_rag_collection_status,
+    retrieve_disruption_guidance,
+    retrieve_machine_procedures,
+    retrieve_planning_documents,
+)
 from src.tools import (
     EntityNotFoundError,
     ToolValidationError,
@@ -722,6 +729,132 @@ def kg_disruption(
     console.print(e_table)
     if len(res.explanations) > 10:
         rprint(f"[dim]... and {len(res.explanations) - 10} more affected orders.[/dim]")
+
+
+# ==============================================================================
+# RAG Layer Commands (Milestone 4)
+# ==============================================================================
+
+
+@app.command()
+def rag_ingest(
+    directory: str = typer.Option("data/documents", "--dir", "-d", help="Directory containing documents to ingest"),
+    reset: bool = typer.Option(False, "--reset", help="Wipe existing vector collection before ingesting"),
+) -> None:
+    """Ingest procedural documents, SOPs, and policies into the local ChromaDB vector store."""
+    store = ChromaStoreManager()
+    if reset:
+        rprint("[yellow]Resetting existing ChromaDB vector collection...[/yellow]")
+        store.reset_collection()
+
+    rprint(f"[cyan]Scanning and ingesting documents from:[/cyan] [bold]{directory}[/bold]")
+    result = store.ingest_directory(directory)
+
+    rprint(f"[bold green]Ingestion complete![/bold green]")
+    rprint(f"Files processed: [bold]{result['ingested_files']}[/bold]")
+    rprint(f"Chunks added: [bold]{result['total_chunks_added']}[/bold]")
+    rprint(f"Duplicates skipped: [bold]{result['skipped_chunks']}[/bold]")
+
+
+@app.command()
+def rag_status() -> None:
+    """Display persistent ChromaDB vector store statistics, indexed documents, and embedding model."""
+    status = get_rag_collection_status()
+
+    rprint("\n[bold cyan]=== Local ChromaDB RAG Vector Store Status ===[/bold cyan]\n")
+
+    table = Table(title="RAG Store Details", box=None)
+    table.add_column("Property", style="bold green")
+    table.add_column("Value", style="yellow")
+
+    table.add_row("Collection Name", status.collection_name)
+    table.add_row("Persist Directory", status.persist_directory)
+    table.add_row("Embedding Model", status.embedding_model_name)
+    table.add_row("Total Indexed Chunks", str(status.total_chunks))
+    table.add_row("Total Unique Documents", str(status.total_documents))
+    table.add_row("Is Empty", str(status.is_empty))
+    console.print(table)
+    rprint("")
+
+    if status.document_titles:
+        doc_table = Table(title="Indexed Document Manifest", box=None)
+        doc_table.add_column("#", style="dim")
+        doc_table.add_column("Document Title", style="bold cyan")
+        for idx, title in enumerate(status.document_titles, start=1):
+            doc_table.add_row(str(idx), title)
+        console.print(doc_table)
+    else:
+        rprint("[yellow]No documents currently indexed. Run 'sched-agent rag-ingest' to populate.[/yellow]")
+
+
+@app.command()
+def rag_search(
+    query: str = typer.Argument(..., help="Natural language query for semantic retrieval"),
+    top_k: int = typer.Option(5, "--top-k", "-k", help="Maximum passages to retrieve"),
+    threshold: float = typer.Option(0.25, "--threshold", "-t", help="Minimum relevance threshold (0.0 to 1.0)"),
+) -> None:
+    """Perform semantic search across all indexed factory documents."""
+    result = retrieve_planning_documents(query=query, top_k=top_k, relevance_threshold=threshold)
+
+    rprint(f"\n[bold cyan]Query:[/bold cyan] {result.query}")
+    rprint(f"[dim]{result.message}[/dim]\n")
+
+    if not result.passages:
+        rprint("[yellow]No matching procedural guidance found.[/yellow]")
+        return
+
+    for idx, p in enumerate(result.passages, start=1):
+        synthetic_badge = "[bold red](SYNTHETIC DEMO)[/bold red] " if p.is_synthetic else ""
+        title_str = f"{idx}. {synthetic_badge}{p.document_title} - Section: {p.section or 'General'} (Score: {p.score:.3f})"
+        content = (
+            f"[dim]Source: {p.source_path} | Page: {p.page_number or 'N/A'} | Distance: {p.distance:.4f}[/dim]\n\n"
+            f"{p.text}"
+        )
+        rprint(Panel(content, title=title_str))
+
+
+@app.command()
+def rag_machine(
+    machine_id: str = typer.Argument(..., help="Machine ID (e.g. M-CUT-01, M-ASM-02)"),
+    query: Optional[str] = typer.Option(None, "--query", "-q", help="Optional query context"),
+    top_k: int = typer.Option(3, "--top-k", "-k", help="Number of passages to return"),
+) -> None:
+    """Retrieve operational procedures, manuals, and recovery guidelines for a specific machine."""
+    result = retrieve_machine_procedures(machine_id=machine_id, query=query, top_k=top_k)
+
+    rprint(f"\n[bold cyan]Machine Procedure Guidance for:[/bold cyan] [bold yellow]{machine_id}[/bold yellow]")
+    rprint(f"[dim]{result.message}[/dim]\n")
+
+    if not result.passages:
+        rprint(f"[yellow]No procedural documents found matching machine {machine_id}.[/yellow]")
+        return
+
+    for idx, p in enumerate(result.passages, start=1):
+        synthetic_badge = "[bold red](SYNTHETIC DEMO)[/bold red] " if p.is_synthetic else ""
+        title_str = f"{idx}. {synthetic_badge}{p.document_title} (Score: {p.score:.3f})"
+        rprint(Panel(f"[dim]Section: {p.section or 'N/A'}[/dim]\n\n{p.text}", title=title_str))
+
+
+@app.command()
+def rag_disruption(
+    disruption_type: str = typer.Argument(..., help="Disruption category (e.g. machine_breakdown, material_shortage)"),
+    query: Optional[str] = typer.Option(None, "--query", "-q", help="Optional query context"),
+    top_k: int = typer.Option(3, "--top-k", "-k", help="Number of passages to return"),
+) -> None:
+    """Retrieve escalation and mitigation policies for a specific disruption category."""
+    result = retrieve_disruption_guidance(disruption_type=disruption_type, query=query, top_k=top_k)
+
+    rprint(f"\n[bold cyan]Disruption Resolution Guidance for:[/bold cyan] [bold yellow]{disruption_type}[/bold yellow]")
+    rprint(f"[dim]{result.message}[/dim]\n")
+
+    if not result.passages:
+        rprint(f"[yellow]No guidance documents found for disruption {disruption_type}.[/yellow]")
+        return
+
+    for idx, p in enumerate(result.passages, start=1):
+        synthetic_badge = "[bold red](SYNTHETIC DEMO)[/bold red] " if p.is_synthetic else ""
+        title_str = f"{idx}. {synthetic_badge}{p.document_title} (Score: {p.score:.3f})"
+        rprint(Panel(f"[dim]Section: {p.section or 'N/A'}[/dim]\n\n{p.text}", title=title_str))
 
 
 if __name__ == "__main__":

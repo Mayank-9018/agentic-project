@@ -107,6 +107,30 @@ class CLITests(unittest.TestCase):
         self.assertIn("MAC-001-D1", result.output)
         self.assertIn("M-FAB-01", result.output)
 
+    def test_rag_ingest_and_status_commands(self):
+        ingest_res = runner.invoke(app, ["rag-ingest", "--dir", "data/documents/synthetic", "--reset"])
+        self.assertEqual(ingest_res.exit_code, 0)
+        self.assertIn("Ingestion complete", ingest_res.output)
+
+        status_res = runner.invoke(app, ["rag-status"])
+        self.assertEqual(status_res.exit_code, 0)
+        self.assertIn("factory_knowledge_base", status_res.output)
+        self.assertIn("Total Indexed Chunks", status_res.output)
+
+    def test_rag_search_command(self):
+        search_res = runner.invoke(app, ["rag-search", "spindle coolant breakdown", "--threshold", "0.1"])
+        self.assertEqual(search_res.exit_code, 0)
+        self.assertIn("Query:", search_res.output)
+
+    def test_rag_machine_and_disruption_commands(self):
+        mach_res = runner.invoke(app, ["rag-machine", "M-CUT-01", "--query", "spindle"])
+        self.assertEqual(mach_res.exit_code, 0)
+        self.assertIn("Machine Procedure Guidance", mach_res.output)
+
+        disr_res = runner.invoke(app, ["rag-disruption", "material_shortage"])
+        self.assertEqual(disr_res.exit_code, 0)
+        self.assertIn("Disruption Resolution Guidance", disr_res.output)
+
 
 if __name__ == "__main__":
     unittest.main()
