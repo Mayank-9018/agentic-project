@@ -1,0 +1,158 @@
+# Agentic AI System for Dynamic Production Scheduling
+
+An Agentic AI system that coordinates disruption investigation, factory information retrieval, impact and risk reasoning, APS (Advanced Planning and Scheduling) interaction, schedule validation, and human approval in a make-to-stock manufacturing environment.
+
+---
+
+## Key Principles & Design
+
+- **APS as the Engine**: The APS remains the deterministic finite-capacity scheduling heuristic engine. The AI agent coordinates disruption detection, root-cause investigation, impact scoping, constraint validation, and explanation.
+- **Human-in-the-Loop**: The system strictly enforces human planner approval before any revised schedule is committed to production.
+- **Preserved Existing Assets**: The foundational synthetic factory datasets, human planner simulator, timing logger, and dummy APS in `synthetic_factory/` are preserved intact.
+- **Local Prototype**: Initial storage for workflow checkpoints, cases, and embeddings are local (`SQLite` and `ChromaDB`), requiring no external database servers or cloud infrastructure.
+
+---
+
+## Project Structure
+
+```text
+agentic-project/
+├── .env.example                     # Environment variable template (no credentials)
+├── .gitignore                       # Git ignore rules
+├── requirements.txt                 # Project Python dependencies
+├── cli.py                           # CLI entrypoint script
+├── docs/
+│   └── architecture.md              # Detailed architecture & component interfaces
+├── synthetic_factory/               # Existing working components (Intact)
+│   ├── dataset/                     # CSV datasets (BOM, orders, machines, etc.)
+│   ├── aps_demo.py                  # Illustrative APS heuristic & Tkinter app
+│   ├── human_planner_simulator.py   # Human planning simulator & timing logger
+│   └── generate_dataset.py          # Deterministic dataset generator
+├── src/                             # Core system modules
+│   ├── config.py                    # Pydantic Settings & environment config
+│   ├── cli/                         # Typer CLI application
+│   │   └── main.py
+│   ├── data/                        # Factory CSV data access models & repository
+│   │   ├── models.py
+│   │   └── repository.py
+│   ├── aps/                         # APS adapter wrapping aps_demo
+│   │   ├── adapter.py
+│   │   └── models.py
+│   ├── validation/                  # Independent schedule validator
+│   │   └── validator.py
+│   ├── human/                       # Human approval protocol & console prompt
+│   │   └── approval.py
+│   ├── agent/                       # Agent state, tools, and LangGraph workflow
+│   │   ├── state.py
+│   │   ├── tools.py
+│   │   └── graph.py
+│   ├── kg/                          # NetworkX knowledge graph interface
+│   │   └── interface.py
+│   ├── rag/                         # ChromaDB local RAG retrieval interface
+│   │   └── interface.py
+│   ├── storage/                     # SQLite checkpointer & historical cases
+│   │   └── checkpoints.py
+│   └── observability/               # Langtrace observability setup
+│       └── tracer.py
+└── tests/                           # Unit and integration test suite
+    ├── test_cli.py
+    ├── test_config.py
+    ├── test_data_access.py
+    ├── test_aps_adapter.py
+    ├── test_validator.py
+    └── test_human_approval.py
+```
+
+---
+
+## Installation & Setup
+
+### Prerequisites
+- Python 3.10+ (Python 3.11 recommended)
+- Git
+
+### 1. Clone & Install Dependencies
+
+```powershell
+# Clone the repository and navigate into the workspace
+cd agentic-project
+
+# Install dependencies
+pip install -r requirements.txt
+```
+
+### 2. Environment Configuration
+
+Copy `.env.example` to `.env`:
+
+```powershell
+cp .env.example .env
+```
+
+The system starts cleanly without requiring a `GEMINI_API_KEY`. Offline commands (status, inspect-case, APS scheduling, validation, human simulation) run without credentials.
+
+When ready to enable the Gemini agent in later milestones, edit `.env`:
+```ini
+GEMINI_API_KEY=your_actual_api_key_here
+GEMINI_MODEL_ID=gemini-2.0-flash-lite
+```
+
+---
+
+## Running the CLI
+
+The system includes a Typer CLI entrypoint (`cli.py`).
+
+### Check System Status & Factory Configuration
+```powershell
+python cli.py status
+```
+Displays system settings, Gemini API status, factory metadata, machine counts, catalog products, and disruption cases.
+
+### Inspect a Disruption Experiment Case
+```powershell
+python cli.py inspect-case COM-001
+```
+Loads an experiment case, displays its disruption events (machine breakdown, material shortages, demand surges), and lists all impacted orders.
+
+### Run the Baseline APS Scheduler
+```powershell
+python cli.py run-baseline-aps --rule "Forward ASAP"
+```
+Executes the dummy APS heuristic on all planned orders and outputs schedule KPIs (on-time orders, late orders, changeover hours, utilization, and bottlenecks). Supported rules:
+- `Forward ASAP`
+- `Backward from Due Date`
+- `Minimize Setups`
+
+### Validate a Schedule with the Independent Validator
+```powershell
+python cli.py validate-schedule --rule "Forward ASAP"
+```
+Generates a schedule through the APS adapter and performs an independent constraint audit checking:
+- Machine overlaps / collisions
+- Route sequence / precedence violations
+- Resource eligibility
+- Working-hours calendar compliance (16h shift, 8h off-shift break)
+- Lateness flags
+
+### Replay the Existing Human Planner Simulator
+```powershell
+python cli.py simulate-human COM-001
+```
+Executes the synthetic human planner simulator to record baseline timings across the 8 investigation and scheduling stages.
+
+---
+
+## Running Tests
+
+Run the newly implemented test suite:
+```powershell
+python -m unittest discover tests -v
+```
+
+Run the existing synthetic factory tests:
+```powershell
+cd synthetic_factory
+python -m unittest test_human_planner_simulator test_aps_demo -v
+cd ..
+```

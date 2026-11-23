@@ -1,0 +1,21 @@
+# Core CLI and Configuration
+typer>=0.12.0
+pydantic>=2.5.0
+pydantic-settings>=2.0.0
+python-dotenv>=1.0.0
+rich>=13.0.0
+
+# LLM and Agent Orchestration
+google-genai>=0.1.0
+langchain>=0.2.0
+langchain-core>=0.2.0
+langchain-google-genai>=1.0.0
+langgraph>=0.2.0
+langgraph-checkpoint>=2.0.0
+
+# Knowledge & Retrieval (Local Prototype)
+networkx>=3.0
+chromadb>=0.5.0
+
+# Observability
+langtrace-python-sdk>=3.0.0
