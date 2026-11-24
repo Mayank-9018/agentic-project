@@ -22,6 +22,9 @@ class LocalFeatureEmbeddingFunction:
     def __init__(self, model_name: str = "local-deterministic-384"):
         self.model_name = model_name
 
+    def name(self) -> str:
+        return self.model_name
+
     def __call__(self, input: List[str]) -> List[List[float]]:
         return self.embed_documents(input)
 
@@ -50,8 +53,12 @@ class LocalFeatureEmbeddingFunction:
             embeddings.append(vec.tolist())
         return embeddings
 
-    def embed_query(self, text: str) -> List[float]:
-        return self.embed_documents([text])[0]
+    def embed_query(self, input: Any = None, text: Optional[str] = None) -> List[List[float]]:
+        # ChromaDB 1.5.9 expects embed_query to return a Sequence of embeddings
+        query_val = input if input is not None else text
+        if isinstance(query_val, list):
+            return self.embed_documents([str(x) for x in query_val])
+        return self.embed_documents([str(query_val or "")])
 
 
 def get_local_embedding_function(

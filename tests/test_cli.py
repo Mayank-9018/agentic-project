@@ -118,18 +118,41 @@ class CLITests(unittest.TestCase):
         self.assertIn("Total Indexed Chunks", status_res.output)
 
     def test_rag_search_command(self):
+        # Ensure documents are ingested first
+        runner.invoke(app, ["rag-ingest", "--dir", "data/documents/synthetic", "--reset"])
         search_res = runner.invoke(app, ["rag-search", "spindle coolant breakdown", "--threshold", "0.1"])
+        if search_res.exit_code != 0:
+            print("SEARCH FAIL OUTPUT:", search_res.output, "EXC:", search_res.exception)
         self.assertEqual(search_res.exit_code, 0)
         self.assertIn("Query:", search_res.output)
 
     def test_rag_machine_and_disruption_commands(self):
+        runner.invoke(app, ["rag-ingest", "--dir", "data/documents/synthetic", "--reset"])
         mach_res = runner.invoke(app, ["rag-machine", "M-CUT-01", "--query", "spindle"])
+        if mach_res.exit_code != 0:
+            print("MACH FAIL OUTPUT:", mach_res.output, "EXC:", mach_res.exception)
         self.assertEqual(mach_res.exit_code, 0)
         self.assertIn("Machine Procedure Guidance", mach_res.output)
 
         disr_res = runner.invoke(app, ["rag-disruption", "material_shortage"])
         self.assertEqual(disr_res.exit_code, 0)
         self.assertIn("Disruption Resolution Guidance", disr_res.output)
+
+    def test_agent_investigate_status_and_resume_commands(self):
+        inv_res = runner.invoke(app, ["agent-investigate", "MAC-001-D1", "--thread-id", "cli-test-inv-01"])
+        self.assertEqual(inv_res.exit_code, 0)
+        self.assertIn("Agent Investigation Summary", inv_res.output)
+        self.assertIn("Structured Impact Assessment", inv_res.output)
+        self.assertIn("Structured APS Scheduling Proposal", inv_res.output)
+
+        stat_res = runner.invoke(app, ["agent-status", "cli-test-inv-01"])
+        self.assertEqual(stat_res.exit_code, 0)
+        self.assertIn("Checkpoint State for Investigation", stat_res.output)
+        self.assertIn("COMPLETED", stat_res.output)
+
+        res_res = runner.invoke(app, ["agent-resume", "cli-test-inv-01"])
+        self.assertEqual(res_res.exit_code, 0)
+        self.assertIn("Resumption complete", res_res.output)
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
+from src.agent import ProductionSchedulingAgent
 from src.aps.adapter import DummyAPSAdapter
 from src.aps.models import APSInput
 from src.config import get_settings
@@ -855,6 +856,126 @@ def rag_disruption(
         synthetic_badge = "[bold red](SYNTHETIC DEMO)[/bold red] " if p.is_synthetic else ""
         title_str = f"{idx}. {synthetic_badge}{p.document_title} (Score: {p.score:.3f})"
         rprint(Panel(f"[dim]Section: {p.section or 'N/A'}[/dim]\n\n{p.text}", title=title_str))
+
+
+# ==============================================================================
+# LangGraph Agent Commands (Milestone 5)
+# ==============================================================================
+
+
+@app.command()
+def agent_investigate(
+    disruption_id: str = typer.Argument(..., help="Disruption identifier (e.g. MAC-001-D1, MAT-001-D1)"),
+    max_iterations: int = typer.Option(4, "--max-iterations", "-i", help="Maximum investigation reasoning iterations"),
+    max_tool_calls: int = typer.Option(10, "--max-tool-calls", "-t", help="Maximum tool calls allowed"),
+    thread_id: Optional[str] = typer.Option(None, "--thread-id", help="Optional persistent investigation thread ID"),
+) -> None:
+    """Run autonomous LangGraph agent investigation for a factory disruption."""
+    rprint(f"\n[bold cyan]=== Launching Autonomous LangGraph Investigation for {disruption_id} ===[/bold cyan]\n")
+
+    agent = ProductionSchedulingAgent(
+        max_iterations=max_iterations,
+        max_tool_calls=max_tool_calls,
+    )
+    res = agent.run_investigation(disruption_id=disruption_id, investigation_id=thread_id)
+
+    inv_id = res.get("investigation_id")
+    status = res.get("status")
+    tool_hist = res.get("tool_history", [])
+    evidence = res.get("evidence_items", [])
+    assessment = res.get("impact_assessment") or {}
+    proposal = res.get("aps_proposal") or {}
+
+    # Header Panel
+    status_color = "green" if status == "COMPLETED" else "yellow"
+    rprint(Panel(
+        f"Investigation ID: [bold]{inv_id}[/bold]\n"
+        f"Workflow Status: [bold {status_color}]{status}[/bold {status_color}]\n"
+        f"Reasoning Iterations: {res.get('iteration', 1)}/{max_iterations} | Tool Calls Executed: {res.get('tool_call_count', 0)}/{max_tool_calls}\n"
+        f"Disruption Summary: {assessment.get('disruption_summary', 'N/A')}",
+        title="Agent Investigation Summary"
+    ))
+
+    # Executed Tools Table
+    t_table = Table(title="Executed Investigation Tools", box=None)
+    t_table.add_column("#", style="dim")
+    t_table.add_column("Tool Name", style="bold cyan")
+    t_table.add_column("Iteration", style="magenta")
+    t_table.add_column("Arguments", style="yellow")
+    for idx, t in enumerate(tool_hist, start=1):
+        t_table.add_row(str(idx), t.get("tool_name", ""), str(t.get("iteration", "")), json.dumps(t.get("arguments", {})))
+    console.print(t_table)
+    rprint("")
+
+    # Evidence Items Table
+    e_table = Table(title=f"Collected Verifiable Evidence ({len(evidence)} items)", box=None)
+    e_table.add_column("Source Type", style="bold green")
+    e_table.add_column("Source Name", style="cyan")
+    e_table.add_column("Verified Claim", style="yellow")
+    for ev in evidence:
+        badge = "[bold green][CONFIRMED FACT][/bold green]" if ev.get("is_confirmed_fact") else f"[{ev.get('source_type')}]"
+        e_table.add_row(badge, ev.get("source_name", ""), ev.get("claim", ""))
+    console.print(e_table)
+    rprint("")
+
+    # Impact Assessment Panel
+    rprint(Panel(
+        f"[bold]Confirmed Affected Machines:[/bold] {', '.join(assessment.get('confirmed_affected_machines', [])) or 'None'}\n"
+        f"[bold]Potentially Affected Orders:[/bold] {len(assessment.get('potentially_affected_orders', []))} orders ({assessment.get('potentially_affected_orders', [])[:5]}...)\n"
+        f"[bold]Affected Product Families:[/bold] {', '.join(assessment.get('affected_products', [])) or 'None'}\n"
+        f"[bold]Material & Capacity Risks:[/bold]\n  - " + "\n  - ".join(assessment.get('material_risks', []) + assessment.get('capacity_risks', []) or ['None identified'] ) + "\n\n"
+        f"[bold]Unresolved Uncertainties:[/bold]\n  - " + "\n  - ".join(assessment.get('uncertainties', []) or ['None']),
+        title="Structured Impact Assessment"
+    ))
+
+    # APS Proposal Panel
+    rule = proposal.get("recommended_rule", "Forward ASAP")
+    rprint(Panel(
+        f"[bold]Target Disruption Reference:[/bold] {proposal.get('disruption_reference')}\n"
+        f"[bold]Recommended Dispatch Rule:[/bold] [bold yellow]{rule}[/bold yellow]\n"
+        f"[bold]Candidate Orders for Reschedule:[/bold] {len(proposal.get('relevant_affected_orders', []))} orders\n"
+        f"[bold]Ready for APS Adapter:[/bold] {proposal.get('ready_for_aps')} | [bold red]Human Approval Required: {proposal.get('human_approval_required')}[/bold red]\n"
+        f"[dim]Note: This is an advisory proposal only. Production schedule modification is NOT automatically executed.[/dim]",
+        title="Structured APS Scheduling Proposal"
+    ))
+
+
+@app.command()
+def agent_status(
+    investigation_id: str = typer.Argument(..., help="Investigation thread ID (e.g. inv-abc12345)"),
+) -> None:
+    """Inspect persisted investigation state and history from SQLite checkpoints."""
+    agent = ProductionSchedulingAgent()
+    state = agent.get_investigation_state(investigation_id)
+
+    if not state:
+        rprint(f"[bold red]Error:[/bold red] Investigation '{investigation_id}' not found in SQLite checkpoint store.")
+        raise typer.Exit(code=1)
+
+    rprint(f"\n[bold cyan]=== Checkpoint State for Investigation {investigation_id} ===[/bold cyan]\n")
+    rprint(f"Status: [bold green]{state.get('status')}[/bold green]")
+    rprint(f"Disruption ID: [yellow]{state.get('disruption_id')}[/yellow]")
+    rprint(f"Iterations: {state.get('iteration', 1)} | Tool Calls: {state.get('tool_call_count', 0)}")
+    rprint(f"Tools Executed: {[t.get('tool_name') for t in state.get('tool_history', [])]}")
+    rprint(f"Evidence Count: {len(state.get('evidence_items', []))}")
+
+
+@app.command()
+def agent_resume(
+    investigation_id: str = typer.Argument(..., help="Investigation thread ID to resume"),
+) -> None:
+    """Resume an existing investigation thread from its SQLite checkpoint."""
+    agent = ProductionSchedulingAgent()
+    state = agent.get_investigation_state(investigation_id)
+
+    if not state:
+        rprint(f"[bold red]Error:[/bold red] Investigation '{investigation_id}' not found in SQLite checkpoint store.")
+        raise typer.Exit(code=1)
+
+    disruption_id = state["disruption_id"]
+    rprint(f"[cyan]Resuming investigation thread:[/cyan] [bold]{investigation_id}[/bold] for disruption [yellow]{disruption_id}[/yellow]")
+    res = agent.run_investigation(disruption_id=disruption_id, investigation_id=investigation_id)
+    rprint(f"[bold green]Resumption complete. Final status:[/bold green] {res.get('status')}")
 
 
 if __name__ == "__main__":

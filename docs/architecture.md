@@ -192,7 +192,7 @@ flowchart LR
     M2["Milestone 2:<br/>Operational Tool Layer<br/>(COMPLETED)"]
     M3["Milestone 3:<br/>NetworkX Knowledge Graph<br/>(COMPLETED)"]
     M4["Milestone 4:<br/>Local ChromaDB RAG<br/>(COMPLETED)"]
-    M5["Milestone 5:<br/>LangGraph & Gemini Agent<br/>(UPCOMING)"]
+    M5["Milestone 5:<br/>LangGraph & Gemini Agent<br/>(COMPLETED)"]
     M6["Milestone 6:<br/>Human Approval & Evals<br/>(UPCOMING)"]
 
     M1 --> M2 --> M3 --> M4 --> M5 --> M6
@@ -202,5 +202,5 @@ flowchart LR
 2. **Milestone 2 (Completed):** Read-only operational factory tool layer (15 typed functions across disruptions, machines, inventory, routing, and alternate capacity).
 3. **Milestone 3 (Completed):** NetworkX Knowledge Graph (350 nodes, 463 edges, multi-hop topological traversal, JSON/GraphML serialization, 7 CLI query commands).
 4. **Milestone 4 (Completed):** Local ChromaDB RAG retrieval layer (multi-format loaders for MD, TXT, PDF, DOCX, section-aware recursive chunker, local ONNX/deterministic CPU embeddings, persistent collection, relevance thresholding, and CLI tools).
-5. **Milestone 5 (Upcoming):** LangGraph StateGraph orchestration and Google Gemini Flash-Lite agent integration.
+5. **Milestone 5 (Completed):** LangGraph StateGraph orchestration and Google Gemini Flash-Lite agent integration (bounded reasoning, unified tool registry, SQLite checkpointing, and structured impact/APS proposals).
 6. **Milestone 6 (Upcoming):** Interactive human approval governance and benchmark evaluation comparing against the 120 synthetic cases in `human_planner_simulator.py`.

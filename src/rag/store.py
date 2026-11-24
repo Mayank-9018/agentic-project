@@ -178,6 +178,10 @@ class ChromaStoreManager:
         """Delete and recreate the collection, wiping all indexed vectors."""
         self._client.delete_collection(self.collection_name)
         self._collection = self._get_or_create_collection()
+        # Reset global singleton retriever so it doesn't hold stale collection handle
+        from src.rag import tools
+        tools._DEFAULT_STORE = self
+        tools._DEFAULT_RETRIEVER = None
 
     def get_status(self) -> RAGCollectionStatus:
         """Inspect collection health, counts, and manifest."""

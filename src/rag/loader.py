@@ -122,16 +122,43 @@ class DocumentLoader:
         return text.strip()
 
     @classmethod
+    def _parse_frontmatter(cls, text: str) -> tuple[Dict[str, Any], str]:
+        """Extract YAML-like frontmatter if present."""
+        meta: Dict[str, Any] = {}
+        if text.startswith("---"):
+            parts = text.split("---", 2)
+            if len(parts) >= 3:
+                yaml_block = parts[1]
+                body = parts[2]
+                for line in yaml_block.splitlines():
+                    if ":" in line:
+                        k, v = line.split(":", 1)
+                        clean_v = v.strip().strip('"').strip("'")
+                        if clean_v.lower() == "true":
+                            clean_v = True
+                        elif clean_v.lower() == "false":
+                            clean_v = False
+                        meta[k.strip()] = clean_v
+                return meta, body
+        return meta, text
+
+    @classmethod
     def _load_markdown(
         cls, file_path: Path, raw_bytes: bytes, content_hash: str, is_synth: bool
     ) -> LoadedDocument:
         raw_text = raw_bytes.decode("utf-8", errors="replace")
-        cleaned = cls._clean_text(raw_text)
-        title = cls._extract_title(cleaned, file_path.stem.replace("_", " "))
-        doc_type = cls._detect_doc_type(file_path.name, cleaned)
+        frontmatter, cleaned_body = cls._parse_frontmatter(raw_text)
+        cleaned = cls._clean_text(cleaned_body)
+
+        fallback_title = file_path.stem.replace("_", " ")
+        title = frontmatter.get("title") or cls._extract_title(cleaned, fallback_title)
+        doc_id = frontmatter.get("document_id") or f"doc-{content_hash[:12]}"
+        doc_type = frontmatter.get("document_type") or cls._detect_doc_type(file_path.name, cleaned)
+        if "is_synthetic" in frontmatter:
+            is_synth = bool(frontmatter["is_synthetic"])
 
         meta = DocumentMetadata(
-            document_id=f"doc-{content_hash[:12]}",
+            document_id=doc_id,
             document_title=title,
             original_filename=file_path.name,
             source_path=str(file_path),
