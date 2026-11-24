@@ -972,10 +972,326 @@ def agent_resume(
         rprint(f"[bold red]Error:[/bold red] Investigation '{investigation_id}' not found in SQLite checkpoint store.")
         raise typer.Exit(code=1)
 
+    status_val = state.get("status")
+    app_status = state.get("approval_status")
+
+    if status_val == "PENDING_APPROVAL" or app_status == "PENDING_APPROVAL":
+        rprint(Panel(
+            f"Investigation [bold]{investigation_id}[/bold] is currently [bold yellow]PAUSED AT HUMAN APPROVAL CHECKPOINT[/bold yellow].\n\n"
+            f"Candidate Schedule ID: [bold]{state.get('candidate_schedule_id')}[/bold]\n"
+            f"Validation Status    : {'PASSED' if state.get('validation_report', {}).get('is_valid') else 'FAILED'}\n\n"
+            f"To act on this proposal, use:\n"
+            f"  sched-agent approve {investigation_id} --approver <name> --comment <notes>\n"
+            f"  sched-agent reject  {investigation_id} --approver <name> --reason <reason>",
+            title="Awaiting Human Planner Approval"
+        ))
+        return
+
+    if status_val in ("COMPLETED_APPROVED", "COMPLETED_REJECTED", "VALIDATION_FAILED"):
+        rprint(f"[yellow]Investigation '{investigation_id}' has already finalized with terminal status: [bold]{status_val}[/bold].[/yellow]")
+        return
+
     disruption_id = state["disruption_id"]
     rprint(f"[cyan]Resuming investigation thread:[/cyan] [bold]{investigation_id}[/bold] for disruption [yellow]{disruption_id}[/yellow]")
     res = agent.run_investigation(disruption_id=disruption_id, investigation_id=investigation_id)
     rprint(f"[bold green]Resumption complete. Final status:[/bold green] {res.get('status')}")
+
+
+# ==============================================================================
+# Milestone 6: End-to-End Planning, Schedule Validation & Approval Commands
+# ==============================================================================
+
+
+def _render_plan_result(res: dict) -> None:
+    """Helper to render full plan, KPI, and validation panels in CLI."""
+    inv_id = res.get("investigation_id")
+    status = res.get("status")
+    disruption_id = res.get("disruption_id")
+    sched_id = res.get("candidate_schedule_id", "N/A")
+    exec_time = res.get("aps_execution_time_ms", 0.0)
+    proposal = res.get("aps_proposal") or {}
+    kpis = res.get("candidate_kpis") or {}
+    val_report = res.get("validation_report") or {}
+    assessment = res.get("impact_assessment") or {}
+
+    is_valid = val_report.get("is_valid", False)
+    status_color = "yellow" if status == "PENDING_APPROVAL" else ("green" if status == "COMPLETED_APPROVED" else "red")
+
+    rprint(Panel(
+        f"Investigation ID     : [bold]{inv_id}[/bold]\n"
+        f"Disruption Reference : [bold yellow]{disruption_id}[/bold yellow]\n"
+        f"Workflow Status      : [bold {status_color}]{status}[/bold {status_color}]\n"
+        f"Candidate Schedule ID: [bold cyan]{sched_id}[/bold cyan] (Version {res.get('revision_count', 0) + 1})\n"
+        f"Recommended Rule     : [magenta]{proposal.get('recommended_rule', 'N/A')}[/magenta]\n"
+        f"APS Execution Time   : {exec_time:.2f} ms\n"
+        f"Orders Scheduled     : {len(proposal.get('relevant_affected_orders', []))}",
+        title="Candidate Production Schedule Proposal"
+    ))
+
+    # KPIs Table
+    k_table = Table(title="Candidate Schedule KPIs", box=None)
+    k_table.add_column("Metric", style="bold blue")
+    k_table.add_column("Value", style="bold yellow")
+    k_table.add_row("Fully Scheduled Orders", str(kpis.get("fully_scheduled_orders", "N/A")))
+    k_table.add_row("On-Time Orders", f"[green]{kpis.get('on_time_orders', 0)}[/green]")
+    k_table.add_row("Late Orders", f"[red]{kpis.get('late_orders', 0)}[/red]" if kpis.get("late_orders", 0) > 0 else "0")
+    k_table.add_row("Changeover / Setup Time", f"{kpis.get('changeover_hours', 0.0):.2f} hours")
+    k_table.add_row("Total Production Load", f"{kpis.get('total_load_hours', 0.0):.2f} hours")
+    k_table.add_row("Average Machine Utilization", f"{kpis.get('average_utilization_pct', 0.0):.1f}%")
+    bottlenecks = kpis.get("bottlenecks", [])
+    k_table.add_row("Identified Bottlenecks", ", ".join(bottlenecks) if bottlenecks else "None")
+    console.print(k_table)
+    rprint("")
+
+    # Validation Report Panel
+    val_status_str = "[bold green]PASSED (Schedule Feasible)[/bold green]" if is_valid else "[bold red]FAILED (Constraint Violations)[/bold red]"
+    errors = val_report.get("errors", [])
+    warnings = val_report.get("warnings", [])
+    val_content = (
+        f"Validation Result     : {val_status_str}\n"
+        f"Operations Audited    : {val_report.get('total_operations_checked', 0)}\n"
+        f"Machine Collisions    : {val_report.get('collision_count', 0)}\n"
+        f"Precedence Violations : {val_report.get('precedence_violation_count', 0)}\n"
+        f"Eligibility Violations: {val_report.get('eligibility_violation_count', 0)}\n"
+        f"Calendar Violations   : {val_report.get('calendar_violation_count', 0)}\n"
+        f"Late Operations       : {val_report.get('late_operation_count', 0)}\n"
+    )
+    if errors:
+        val_content += "\n[bold red]Validation Errors:[/bold red]\n  - " + "\n  - ".join(errors[:5])
+    if warnings:
+        val_content += "\n[yellow]Schedule Warnings:[/yellow]\n  - " + "\n  - ".join(warnings[:5])
+    rprint(Panel(val_content, title="Independent Constraint Validation Audit"))
+
+    # Next steps call to action
+    if status == "PENDING_APPROVAL":
+        rprint(Panel(
+            "[bold yellow]ACTION REQUIRED: HUMAN APPROVAL CHECKPOINT[/bold yellow]\n\n"
+            "This schedule is feasible and validated. Before simulated production dispatch, a human planner must approve or reject:\n\n"
+            f"  [bold green]Approve:[/bold green] sched-agent approve {inv_id} --approver <name> --comment <notes>\n"
+            f"  [bold red]Reject :[/bold red] sched-agent reject  {inv_id} --approver <name> --reason <reason>\n\n"
+            "[dim]Safety Notice: The AI agent cannot approve its own schedule. Live factory modifications are never automatically executed.[/dim]",
+            title="Approval Required"
+        ))
+
+
+@app.command(name="plan")
+@app.command(name="agent-plan")
+def agent_plan(
+    disruption_id: str = typer.Argument(..., help="Disruption identifier (e.g. MAC-001-D1, MAT-001-D1)"),
+    max_iterations: int = typer.Option(4, "--max-iterations", "-i", help="Max investigation iterations"),
+    max_tool_calls: int = typer.Option(10, "--max-tool-calls", "-t", help="Max tool calls allowed"),
+    max_revisions: int = typer.Option(2, "--max-revisions", "-r", help="Max revision iterations allowed upon rejection"),
+    thread_id: Optional[str] = typer.Option(None, "--thread-id", help="Optional persistent investigation thread ID"),
+) -> None:
+    """Run end-to-end disruption response: investigate, generate APS candidate schedule, validate, and pause for human approval."""
+    rprint(f"\n[bold cyan]=== Launching Dynamic Production Planning for Disruption {disruption_id} ===[/bold cyan]\n")
+    agent = ProductionSchedulingAgent(
+        max_iterations=max_iterations,
+        max_tool_calls=max_tool_calls,
+    )
+    res = agent.plan_disruption(
+        disruption_id=disruption_id,
+        investigation_id=thread_id,
+        max_revisions=max_revisions,
+    )
+    _render_plan_result(res)
+
+
+@app.command(name="pending-approvals")
+@app.command(name="agent-pending-approvals")
+def pending_approvals() -> None:
+    """List all candidate schedules currently awaiting human planner approval."""
+    agent = ProductionSchedulingAgent()
+    items = agent.list_pending_approvals()
+
+    rprint("\n[bold cyan]=== Candidate Schedules Awaiting Human Planner Approval ===[/bold cyan]\n")
+    if not items:
+        rprint("[green]No candidate schedules currently awaiting approval.[/green]\n")
+        return
+
+    table = Table(title=f"Pending Approval Queue ({len(items)} requests)", box=None)
+    table.add_column("Investigation ID", style="bold cyan", no_wrap=True)
+    table.add_column("Schedule ID", style="magenta")
+    table.add_column("Disruption", style="yellow")
+    table.add_column("On-Time / Late", style="green")
+    table.add_column("Changeover (hrs)", style="blue")
+    table.add_column("Avg Util (%)", style="cyan")
+    table.add_column("Validation", style="bold green")
+    table.add_column("Submitted At", style="dim")
+
+    for item in items:
+        kpis = item.get("kpis") or {}
+        val = item.get("validation_summary") or {}
+        on_time_str = f"{kpis.get('on_time_orders', 0)} / {kpis.get('late_orders', 0)}"
+        changeover_str = f"{kpis.get('changeover_hours', 0.0):.1f}"
+        util_str = f"{kpis.get('average_utilization_pct', 0.0):.1f}%"
+        val_str = "[green]VALID[/green]" if val.get("is_valid") else "[red]INVALID[/red]"
+        table.add_row(
+            item["investigation_id"],
+            item["schedule_id"],
+            item["disruption_id"],
+            on_time_str,
+            changeover_str,
+            util_str,
+            val_str,
+            item.get("updated_at", "")[:19],
+        )
+
+    console.print(table)
+    rprint("\n[dim]Run 'sched-agent approval-details <investigation_id>' to inspect full audit details.[/dim]\n")
+
+
+@app.command(name="approval-details")
+@app.command(name="agent-approval-details")
+def approval_details(
+    investigation_id: str = typer.Argument(..., help="Investigation thread ID (e.g. inv-abc12345)"),
+) -> None:
+    """Inspect complete candidate schedule, validation report, and revision history for an investigation."""
+    agent = ProductionSchedulingAgent()
+    record = agent.get_approval_details(investigation_id)
+
+    if not record:
+        rprint(f"[bold red]Error:[/bold red] No approval record found for investigation '{investigation_id}'.")
+        raise typer.Exit(code=1)
+
+    rprint(f"\n[bold cyan]=== Approval Details for Investigation {investigation_id} ===[/bold cyan]\n")
+
+    kpis = record.get("kpis") or {}
+    val = record.get("validation_summary") or {}
+    history = record.get("candidate_history") or []
+
+    status_tag = "bold green" if record['status'] == 'APPROVED' else ("bold yellow" if record['status'] == 'PENDING_APPROVAL' else "bold red")
+    rprint(Panel(
+        f"Investigation ID     : [bold]{record['investigation_id']}[/bold]\n"
+        f"Current Schedule ID  : [bold cyan]{record['schedule_id']}[/bold cyan]\n"
+        f"Disruption Reference : [yellow]{record['disruption_id']}[/yellow]\n"
+        f"Approval Status      : [{status_tag}]{record['status']}[/{status_tag}]\n"
+        f"Approver             : {record.get('approver') or 'Not Yet Decided'}\n"
+        f"Comments / Reason    : {record.get('comments') or record.get('reason') or 'None'}\n"
+        f"Last Updated         : {record.get('updated_at')}",
+        title="Approval Overview"
+    ))
+
+    # KPIs Table
+    k_table = Table(title="Current Schedule Performance Indicators", box=None)
+    k_table.add_column("Metric", style="bold blue")
+    k_table.add_column("Value", style="bold yellow")
+    k_table.add_row("On-Time Orders", str(kpis.get("on_time_orders", 0)))
+    k_table.add_row("Late Orders", str(kpis.get("late_orders", 0)))
+    k_table.add_row("Changeover Hours", f"{kpis.get('changeover_hours', 0.0):.2f}")
+    k_table.add_row("Total Load Hours", f"{kpis.get('total_load_hours', 0.0):.2f}")
+    k_table.add_row("Machine Utilization", f"{kpis.get('average_utilization_pct', 0.0):.1f}%")
+    console.print(k_table)
+    rprint("")
+
+    # Revision History Table
+    if history:
+        h_table = Table(title=f"Prior Revision History ({len(history)} revisions)", box=None)
+        h_table.add_column("Ver", style="magenta")
+        h_table.add_column("Schedule ID", style="cyan")
+        h_table.add_column("Rule", style="yellow")
+        h_table.add_column("On-Time/Late", style="green")
+        h_table.add_column("Changeover", style="blue")
+        h_table.add_column("Created At", style="dim")
+        for h in history:
+            h_kpis = h.get("kpis") or {}
+            h_table.add_row(
+                str(h.get("version", "")),
+                h.get("schedule_id", ""),
+                h.get("rule", ""),
+                f"{h_kpis.get('on_time_orders', 0)}/{h_kpis.get('late_orders', 0)}",
+                f"{h_kpis.get('changeover_hours', 0.0):.1f}h",
+                h.get("created_at", "")[:19],
+            )
+        console.print(h_table)
+        rprint("")
+
+
+@app.command(name="approve")
+@app.command(name="agent-approve")
+def approve(
+    investigation_id: str = typer.Argument(..., help="Investigation thread ID awaiting approval"),
+    approver: str = typer.Option(..., "--approver", "-a", help="Authorized human planner identifier"),
+    comment: Optional[str] = typer.Option(None, "--comment", "-c", help="Optional approval notes"),
+) -> None:
+    """Approve a validated candidate production schedule for simulated planning finalization."""
+    rprint(f"\n[bold cyan]Submitting human planner approval for {investigation_id}...[/bold cyan]")
+    agent = ProductionSchedulingAgent()
+
+    try:
+        res = agent.submit_approval(
+            investigation_id=investigation_id,
+            approved=True,
+            approver=approver,
+            comments=comment,
+        )
+    except ValueError as exc:
+        rprint(f"[bold red]Approval Error:[/bold red] {exc}")
+        raise typer.Exit(code=1)
+
+    rprint(Panel(
+        f"Investigation ID     : [bold]{investigation_id}[/bold]\n"
+        f"Approved Schedule ID : [bold green]{res.get('candidate_schedule_id')}[/bold green]\n"
+        f"Approver             : [bold cyan]{approver}[/bold cyan]\n"
+        f"Comments             : {comment or 'Approved without comments'}\n"
+        f"Final Workflow Status: [bold green]{res.get('status')}[/bold green]\n"
+        f"Finalized At         : {res.get('final_decision_timestamp')}\n\n"
+        f"[bold green]Simulated planning decision successfully finalized and recorded.[/bold green]\n"
+        f"[dim]Note: Purely simulated planning execution. Physical equipment is never triggered.[/dim]",
+        title="Schedule Approval Confirmation"
+    ))
+
+
+@app.command(name="reject")
+@app.command(name="agent-reject")
+def reject(
+    investigation_id: str = typer.Argument(..., help="Investigation thread ID awaiting approval"),
+    approver: str = typer.Option(..., "--approver", "-a", help="Authorized human planner identifier"),
+    reason: str = typer.Option(..., "--reason", "-r", help="Mandatory justification for schedule rejection"),
+) -> None:
+    """Reject candidate schedule and request controlled revision with alternate dispatch parameters."""
+    rprint(f"\n[bold yellow]Submitting schedule rejection for {investigation_id}...[/bold yellow]")
+    agent = ProductionSchedulingAgent()
+
+    try:
+        res = agent.submit_approval(
+            investigation_id=investigation_id,
+            approved=False,
+            approver=approver,
+            reason=reason,
+        )
+    except ValueError as exc:
+        rprint(f"[bold red]Rejection Error:[/bold red] {exc}")
+        raise typer.Exit(code=1)
+
+    status = res.get("status")
+    rev_count = res.get("revision_count", 0)
+    max_rev = res.get("max_revisions", 2)
+
+    if status == "PENDING_APPROVAL":
+        proposal = res.get("aps_proposal") or {}
+        kpis = res.get("candidate_kpis") or {}
+        rprint(Panel(
+            f"Rejection Reason       : [yellow]{reason}[/yellow]\n"
+            f"Revision Attempt       : [bold magenta]{rev_count} / {max_rev}[/bold magenta]\n"
+            f"New Candidate Schedule : [bold cyan]{res.get('candidate_schedule_id')}[/bold cyan]\n"
+            f"Adjusted Dispatch Rule : [bold yellow]{proposal.get('recommended_rule')}[/bold yellow]\n"
+            f"New Schedule KPIs      : {kpis.get('on_time_orders', 0)} on-time / {kpis.get('late_orders', 0)} late | {kpis.get('changeover_hours', 0.0):.1f}h changeover\n"
+            f"Validation Status      : {'PASSED' if res.get('validation_report', {}).get('is_valid') else 'FAILED'}\n"
+            f"Workflow Status        : [bold yellow]PENDING_APPROVAL[/bold yellow]\n\n"
+            f"Controlled revision complete. The new schedule is paused awaiting planner review:\n"
+            f"  sched-agent approve {investigation_id} --approver {approver}\n"
+            f"  sched-agent reject  {investigation_id} --approver {approver} --reason <reason>",
+            title="Controlled Schedule Revision Generated"
+        ))
+    else:
+        rprint(Panel(
+            f"Rejection Reason : [red]{reason}[/red]\n"
+            f"Max Revisions    : Reached ({max_rev}/{max_rev})\n"
+            f"Final Status     : [bold red]{status}[/bold red]\n\n"
+            f"No further automated revisions permitted. Rescheduling terminated.",
+            title="Schedule Rejection Finalized"
+        ))
 
 
 if __name__ == "__main__":

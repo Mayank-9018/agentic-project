@@ -184,7 +184,7 @@ sequenceDiagram
 
 ---
 
-## 6. Implementation Sequence & Next Milestones
+## 6. Implementation Milestones
 
 ```mermaid
 flowchart LR
@@ -193,7 +193,7 @@ flowchart LR
     M3["Milestone 3:<br/>NetworkX Knowledge Graph<br/>(COMPLETED)"]
     M4["Milestone 4:<br/>Local ChromaDB RAG<br/>(COMPLETED)"]
     M5["Milestone 5:<br/>LangGraph & Gemini Agent<br/>(COMPLETED)"]
-    M6["Milestone 6:<br/>Human Approval & Evals<br/>(UPCOMING)"]
+    M6["Milestone 6:<br/>APS & Human Approval<br/>(COMPLETED)"]
 
     M1 --> M2 --> M3 --> M4 --> M5 --> M6
 ```
@@ -203,4 +203,15 @@ flowchart LR
 3. **Milestone 3 (Completed):** NetworkX Knowledge Graph (350 nodes, 463 edges, multi-hop topological traversal, JSON/GraphML serialization, 7 CLI query commands).
 4. **Milestone 4 (Completed):** Local ChromaDB RAG retrieval layer (multi-format loaders for MD, TXT, PDF, DOCX, section-aware recursive chunker, local ONNX/deterministic CPU embeddings, persistent collection, relevance thresholding, and CLI tools).
 5. **Milestone 5 (Completed):** LangGraph StateGraph orchestration and Google Gemini Flash-Lite agent integration (bounded reasoning, unified tool registry, SQLite checkpointing, and structured impact/APS proposals).
-6. **Milestone 6 (Upcoming):** Interactive human approval governance and benchmark evaluation comparing against the 120 synthetic cases in `human_planner_simulator.py`.
+6. **Milestone 6 (Completed):** End-to-end APS execution (`DummyAPSAdapter`), deterministic schedule validation (`IndependentScheduleValidator`), persistent SQLite human approval checkpoints, controlled revision cycles with alternate dispatch rules, and complete CLI workflow (`plan`, `pending-approvals`, `approval-details`, `approve`, `reject`).
+
+---
+
+## 7. Human-in-the-Loop Governance & Safety Rules
+
+- **AI Advises, APS Schedules, Humans Decide**: The AI agent formulates disruption proposals; the heuristic APS schedules operations; the independent validator audits constraints; and an authorized human planner holds final decision authority.
+- **Strict Prohibition of Self-Approval**: Approvals submitted under automated aliases (`agent`, `system`, `llm`, etc.) are unconditionally rejected.
+- **Constraint Feasibility Guarantee**: Unfeasible schedules with collisions, precedence violations, or eligibility errors are blocked from entering the approval queue.
+- **Persistent Checkpoints**: Approvals pause execution via SQLite checkpoints (`SqliteSaver`), surviving process restarts with zero state loss.
+- **Bounded Automated Revision**: Rejection triggers up to $N$ automated revisions (default: 2) with heuristic rule switching before terminating cleanly.
+

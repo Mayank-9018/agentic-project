@@ -30,7 +30,25 @@ flowchart TD
     Eval -- "Sufficient or Limit Reached" --> Assess["prepare_impact_assessment"]
 
     Assess --> Propose["prepare_aps_proposal"]
-    Propose --> END([END])
+    
+    Propose -- "auto_plan=False (Investigation Only)" --> END([END])
+    Propose -- "auto_plan=True (End-to-End Planning)" --> RunAPS["run_aps (DummyAPSAdapter)"]
+    
+    RunAPS --> Val["validate_schedule (IndependentScheduleValidator)"]
+    Val --> HVal{"handle_validation_result"}
+    
+    HVal -- "Valid" --> Checkpoint["human_approval (Persistent Checkpoint)"]
+    HVal -- "Invalid & Retries Left" --> RunAPS
+    HVal -- "Invalid & Retries Exceeded" --> Finalize["finalize_decision"]
+    
+    Checkpoint -- "Awaiting Planner Action" --> PAUSE([Halt & Save State])
+    PAUSE -.->|Human Action: Approve/Reject| HDec{"handle_approval_decision"}
+    
+    HDec -- "Approved" --> Finalize
+    HDec -- "Rejected & Revisions Left" --> RunAPS
+    HDec -- "Rejected & Max Revisions Reached" --> Finalize
+    
+    Finalize --> END([END])
 ```
 
 ### Workflow Node Responsibilities
@@ -40,6 +58,12 @@ flowchart TD
 4. **`evaluate_sufficiency`**: Verifies whether sufficient evidence was gathered or if `max_iterations` / `max_tool_calls` have been reached.
 5. **`prepare_impact_assessment`**: Formulates a typed `ImpactAssessment` separating confirmed affected machines/orders from potential downstream risks and explicit uncertainties.
 6. **`prepare_aps_proposal`**: Builds an `APSPlanProposal` adhering to the existing APS input schema (`rule`, `affected_order_ids`, `machine_overrides`).
+7. **`run_aps`**: Converts proposal into `APSInput` and runs `DummyAPSAdapter.schedule()`, capturing KPIs and execution duration.
+8. **`validate_schedule`**: Deterministically audits the schedule against machine eligibility, collisions, sequence precedence, and calendar limits via `IndependentScheduleValidator`.
+9. **`handle_validation_result`**: Evaluates validation outcome; retries with alternative rules if invalid or proceeds to human checkpoint.
+10. **`human_approval`**: Registers candidate schedule in SQLite approval table and persistently halts workflow awaiting human planner input.
+11. **`handle_approval_decision`**: Resumes workflow upon human planner decision. Rejection triggers an archived revision cycle; approval proceeds to finalization.
+12. **`finalize_decision`**: Updates terminal status (`COMPLETED_APPROVED` or `COMPLETED_REJECTED`) and records historical case logs.
 
 ---
 

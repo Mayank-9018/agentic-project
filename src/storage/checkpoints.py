@@ -60,6 +60,149 @@ class WorkflowStorageManager:
                 )
                 """
             )
+            # Milestone 6 Approval Records table
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS approval_records (
+                    investigation_id TEXT PRIMARY KEY,
+                    schedule_id TEXT NOT NULL,
+                    disruption_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    kpis_json TEXT NOT NULL,
+                    validation_summary_json TEXT NOT NULL,
+                    candidate_history_json TEXT,
+                    approver TEXT,
+                    comments TEXT,
+                    reason TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.commit()
+
+    def record_pending_approval(
+        self,
+        investigation_id: str,
+        schedule_id: str,
+        disruption_id: str,
+        kpis: Dict[str, Any],
+        validation_report: Dict[str, Any],
+        candidate_history: Optional[List[Dict[str, Any]]] = None,
+    ) -> None:
+        """Register or update a pending approval request in SQLite."""
+        now = datetime.now(timezone.utc).isoformat()
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                INSERT INTO approval_records (
+                    investigation_id, schedule_id, disruption_id, status,
+                    kpis_json, validation_summary_json, candidate_history_json,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, 'PENDING_APPROVAL', ?, ?, ?, ?, ?)
+                ON CONFLICT(investigation_id) DO UPDATE SET
+                    schedule_id=excluded.schedule_id,
+                    status='PENDING_APPROVAL',
+                    kpis_json=excluded.kpis_json,
+                    validation_summary_json=excluded.validation_summary_json,
+                    candidate_history_json=excluded.candidate_history_json,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    investigation_id,
+                    schedule_id,
+                    disruption_id,
+                    json.dumps(kpis),
+                    json.dumps(validation_report),
+                    json.dumps(candidate_history or []),
+                    now,
+                    now,
+                ),
+            )
+            conn.commit()
+
+    def record_approval_decision(
+        self,
+        investigation_id: str,
+        status: str,
+        approver: str,
+        comments: Optional[str] = None,
+        reason: Optional[str] = None,
+    ) -> None:
+        """Update an approval record with formal decision outcome."""
+        now = datetime.now(timezone.utc).isoformat()
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                UPDATE approval_records
+                SET status = ?, approver = ?, comments = ?, reason = ?, updated_at = ?
+                WHERE investigation_id = ?
+                """,
+                (status, approver, comments, reason, now, investigation_id),
+            )
+            conn.commit()
+
+    def get_approval_record(self, investigation_id: str) -> Optional[Dict[str, Any]]:
+        """Retrieve approval details for a specific investigation."""
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT investigation_id, schedule_id, disruption_id, status,
+                       kpis_json, validation_summary_json, candidate_history_json,
+                       approver, comments, reason, created_at, updated_at
+                FROM approval_records
+                WHERE investigation_id = ?
+                """,
+                (investigation_id,),
+            )
+            row = cursor.fetchone()
+            if not row:
+                return None
+            return {
+                "investigation_id": row[0],
+                "schedule_id": row[1],
+                "disruption_id": row[2],
+                "status": row[3],
+                "kpis": json.loads(row[4]),
+                "validation_summary": json.loads(row[5]),
+                "candidate_history": json.loads(row[6]) if row[6] else [],
+                "approver": row[7],
+                "comments": row[8],
+                "reason": row[9],
+                "created_at": row[10],
+                "updated_at": row[11],
+            }
+
+    def list_pending_approvals(self) -> List[Dict[str, Any]]:
+        """List all investigations currently awaiting human planner approval."""
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT investigation_id, schedule_id, disruption_id, status,
+                       kpis_json, validation_summary_json, created_at, updated_at
+                FROM approval_records
+                WHERE status = 'PENDING_APPROVAL'
+                ORDER BY updated_at DESC
+                """
+            )
+            rows = cursor.fetchall()
+            return [
+                {
+                    "investigation_id": r[0],
+                    "schedule_id": r[1],
+                    "disruption_id": r[2],
+                    "status": r[3],
+                    "kpis": json.loads(r[4]),
+                    "validation_summary": json.loads(r[5]),
+                    "created_at": r[6],
+                    "updated_at": r[7],
+                }
+                for r in rows
+            ]
             conn.commit()
 
     def save_historical_case(self, record: HistoricalCaseRecord) -> None:

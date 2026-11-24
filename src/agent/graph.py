@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -14,13 +16,19 @@ from src.agent.llm import LLMClient, ToolCallDecision
 from src.agent.models import (
     AgentWorkflowState,
     APSPlanProposal,
+    ApprovalDecisionRecord,
+    CandidateScheduleSnapshot,
     EvidenceItem,
     EvidenceSourceType,
     ImpactAssessment,
     ToolExecutionRecord,
 )
 from src.agent.tools import get_agent_tool_registry
+from src.aps.adapter import DummyAPSAdapter
+from src.aps.models import APSInput, ScheduledOperation
 from src.config import get_settings
+from src.storage.checkpoints import HistoricalCaseRecord, WorkflowStorageManager
+from src.validation.validator import IndependentScheduleValidator
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +68,9 @@ class ProductionSchedulingAgent:
         self.checkpointer = SqliteSaver(conn=self._conn)
         self.checkpointer.setup()
 
+        # Storage manager for audit logs, historical cases, and approval records
+        self.storage = WorkflowStorageManager(self.db_path)
+
         # Build workflow graph
         self.graph = self._build_workflow()
 
@@ -67,7 +78,7 @@ class ProductionSchedulingAgent:
         """Construct the LangGraph StateGraph topology."""
         workflow = StateGraph(AgentWorkflowState)
 
-        # Nodes
+        # Milestone 5 Investigation Nodes
         workflow.add_node("initialize_investigation", self._node_initialize)
         workflow.add_node("select_tools", self._node_select_tools)
         workflow.add_node("execute_tools", self._node_execute_tools)
@@ -75,7 +86,15 @@ class ProductionSchedulingAgent:
         workflow.add_node("prepare_impact_assessment", self._node_prepare_impact_assessment)
         workflow.add_node("prepare_aps_proposal", self._node_prepare_aps_proposal)
 
-        # Edges
+        # Milestone 6 APS & Validation & Approval Nodes
+        workflow.add_node("run_aps", self._node_run_aps)
+        workflow.add_node("validate_schedule", self._node_validate_schedule)
+        workflow.add_node("handle_validation_result", self._node_handle_validation_result)
+        workflow.add_node("human_approval", self._node_human_approval)
+        workflow.add_node("handle_approval_decision", self._node_handle_approval_decision)
+        workflow.add_node("finalize_decision", self._node_finalize_decision)
+
+        # Edges - Investigation Phase
         workflow.add_edge(START, "initialize_investigation")
         workflow.add_edge("initialize_investigation", "select_tools")
         workflow.add_edge("select_tools", "execute_tools")
@@ -91,7 +110,53 @@ class ProductionSchedulingAgent:
             },
         )
         workflow.add_edge("prepare_impact_assessment", "prepare_aps_proposal")
-        workflow.add_edge("prepare_aps_proposal", END)
+
+        # Routing after proposal: proceed to APS if auto_plan=True, else stop (M5 compatibility)
+        workflow.add_conditional_edges(
+            "prepare_aps_proposal",
+            self._route_after_proposal,
+            {
+                "run_aps": "run_aps",
+                "end": END,
+            },
+        )
+
+        # Schedule execution and validation flow
+        workflow.add_edge("run_aps", "validate_schedule")
+        workflow.add_edge("validate_schedule", "handle_validation_result")
+
+        # Routing after validation check
+        workflow.add_conditional_edges(
+            "handle_validation_result",
+            self._route_validation,
+            {
+                "human_approval": "human_approval",
+                "retry": "run_aps",
+                "failed": "finalize_decision",
+            },
+        )
+
+        # Human approval pause & resume checkpoint
+        workflow.add_conditional_edges(
+            "human_approval",
+            self._route_approval,
+            {
+                "pause": END,
+                "decided": "handle_approval_decision",
+            },
+        )
+
+        # Routing after human planner decision
+        workflow.add_conditional_edges(
+            "handle_approval_decision",
+            self._route_after_decision,
+            {
+                "revise": "run_aps",
+                "finalize": "finalize_decision",
+            },
+        )
+
+        workflow.add_edge("finalize_decision", END)
 
         return workflow.compile(checkpointer=self.checkpointer)
 
@@ -120,6 +185,13 @@ class ProductionSchedulingAgent:
             "warnings": [],
             "status": "INITIALIZED",
             "is_sufficient": False,
+            "auto_plan": state.get("auto_plan", False),
+            "candidate_history": state.get("candidate_history", []),
+            "revision_count": state.get("revision_count", 0),
+            "max_revisions": state.get("max_revisions", 2),
+            "validation_attempts": state.get("validation_attempts", 0),
+            "max_validation_retries": state.get("max_validation_retries", 2),
+            "approval_status": state.get("approval_status", "NONE"),
         }
 
     def _node_select_tools(self, state: AgentWorkflowState) -> Dict[str, Any]:
@@ -456,6 +528,341 @@ class ProductionSchedulingAgent:
         }
 
     # --------------------------------------------------------------------------
+    # Milestone 6 Node Implementations & Routing
+    # --------------------------------------------------------------------------
+
+    def _route_after_proposal(self, state: AgentWorkflowState) -> str:
+        """Route to APS execution if auto_plan is active, otherwise complete at proposal."""
+        return "run_aps" if state.get("auto_plan", False) else "end"
+
+    def _node_run_aps(self, state: AgentWorkflowState) -> Dict[str, Any]:
+        """Execute heuristic APS scheduler using DummyAPSAdapter with validated inputs."""
+        proposal = state.get("aps_proposal") or {}
+        order_ids = proposal.get("relevant_affected_orders") or state.get("affected_orders")
+        rule = proposal.get("recommended_rule") or state.get("recommended_rule", "Forward ASAP")
+
+        settings = get_settings()
+        adapter = DummyAPSAdapter(settings.resolve_dataset_path())
+
+        aps_input = APSInput(
+            affected_order_ids=order_ids if order_ids else None,
+            rule=rule,
+            machine_overrides=state.get("machine_overrides", None),
+        )
+
+        version = state.get("revision_count", 0) + 1
+        schedule_id = f"sched-{state['investigation_id']}-v{version}"
+
+        t0 = time.perf_counter()
+        result = adapter.schedule(aps_input)
+        elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
+
+        scheduled_ops = [op.model_dump() for op in result.schedule]
+        kpis_dict = result.kpis.model_dump()
+
+        self.storage.log_workflow_stage(
+            case_id=state["investigation_id"],
+            stage="run_aps",
+            status="SUCCESS",
+            details={
+                "schedule_id": schedule_id,
+                "version": version,
+                "rule": rule,
+                "operation_count": len(scheduled_ops),
+                "execution_time_ms": elapsed_ms,
+                "kpis": kpis_dict,
+            },
+        )
+
+        return {
+            "candidate_schedule_id": schedule_id,
+            "candidate_schedule": scheduled_ops,
+            "candidate_kpis": kpis_dict,
+            "aps_execution_time_ms": elapsed_ms,
+            "status": "RUNNING_APS",
+        }
+
+    def _node_validate_schedule(self, state: AgentWorkflowState) -> Dict[str, Any]:
+        """Audit candidate schedule using IndependentScheduleValidator."""
+        raw_ops = state.get("candidate_schedule") or []
+        scheduled_ops = [ScheduledOperation(**op) for op in raw_ops]
+
+        validator = IndependentScheduleValidator()
+        report = validator.validate(scheduled_ops)
+        report_dict = report.model_dump()
+
+        self.storage.log_workflow_stage(
+            case_id=state["investigation_id"],
+            stage="validate_schedule",
+            status="VALID" if report.is_valid else "INVALID",
+            details={
+                "schedule_id": state.get("candidate_schedule_id"),
+                "is_valid": report.is_valid,
+                "error_count": len(report.errors),
+                "warning_count": len(report.warnings),
+                "errors": report.errors,
+            },
+        )
+
+        return {
+            "validation_report": report_dict,
+            "status": "VALIDATING_SCHEDULE",
+        }
+
+    def _node_handle_validation_result(self, state: AgentWorkflowState) -> Dict[str, Any]:
+        """Evaluate validation report and manage bounded retry attempts if constraints failed."""
+        report = state.get("validation_report") or {}
+        is_valid = report.get("is_valid", False)
+
+        if is_valid:
+            return {"status": "VALIDATED"}
+
+        attempts = state.get("validation_attempts", 0) + 1
+        max_retries = state.get("max_validation_retries", 2)
+
+        if attempts < max_retries:
+            current_rule = state.get("aps_proposal", {}).get("recommended_rule", "Forward ASAP")
+            rules = ["Forward ASAP", "Minimize Setups", "Backward from Due Date"]
+            next_rule = rules[(rules.index(current_rule) + 1) % len(rules)] if current_rule in rules else "Forward ASAP"
+
+            proposal = dict(state.get("aps_proposal", {}))
+            proposal["recommended_rule"] = next_rule
+
+            warnings = list(state.get("warnings", []))
+            warnings.append(
+                f"Schedule validation failed (attempt {attempts}/{max_retries}). "
+                f"Switching dispatch rule to '{next_rule}' and retrying."
+            )
+
+            return {
+                "validation_attempts": attempts,
+                "aps_proposal": proposal,
+                "warnings": warnings,
+                "status": "VALIDATION_RETRYING",
+            }
+        else:
+            errors = list(state.get("errors", []))
+            errors.append(f"Schedule validation failed after {attempts} attempts. Constraints could not be resolved.")
+            return {
+                "validation_attempts": attempts,
+                "errors": errors,
+                "status": "VALIDATION_FAILED",
+                "approval_status": "REJECTED_VALIDATION",
+            }
+
+    def _route_validation(self, state: AgentWorkflowState) -> str:
+        """Route to human approval if valid, retry APS if retries remain, else fail."""
+        report = state.get("validation_report") or {}
+        if report.get("is_valid", False):
+            return "human_approval"
+        attempts = state.get("validation_attempts", 0)
+        max_retries = state.get("max_validation_retries", 2)
+        if attempts < max_retries:
+            return "retry"
+        return "failed"
+
+    def _node_human_approval(self, state: AgentWorkflowState) -> Dict[str, Any]:
+        """Persistent human approval checkpoint.
+
+        Registers candidate schedule in persistent approval records and pauses awaiting planner decision.
+        """
+        self.storage.record_pending_approval(
+            investigation_id=state["investigation_id"],
+            schedule_id=state.get("candidate_schedule_id", "sched-unknown"),
+            disruption_id=state.get("disruption_id", "unknown"),
+            kpis=state.get("candidate_kpis", {}),
+            validation_report=state.get("validation_report", {}),
+            candidate_history=state.get("candidate_history", []),
+        )
+
+        self.storage.log_workflow_stage(
+            case_id=state["investigation_id"],
+            stage="human_approval",
+            status="PENDING_APPROVAL",
+            details={
+                "schedule_id": state.get("candidate_schedule_id"),
+                "has_decision": state.get("approval_decision") is not None,
+            },
+        )
+
+        return {
+            "status": "PENDING_APPROVAL",
+            "approval_status": "PENDING_APPROVAL",
+        }
+
+    def _route_approval(self, state: AgentWorkflowState) -> str:
+        """Check if a human decision has been registered; pause at checkpoint if None."""
+        if state.get("approval_decision") is not None:
+            return "decided"
+        return "pause"
+
+    def _node_handle_approval_decision(self, state: AgentWorkflowState) -> Dict[str, Any]:
+        """Process human planner approval, rejection, or modification instructions."""
+        decision = state.get("approval_decision") or {}
+        approved = bool(decision.get("approved", False))
+        approver = decision.get("approver", "human_planner")
+        comments = decision.get("comments")
+        reason = decision.get("reason") or comments
+
+        if approved:
+            self.storage.record_approval_decision(
+                investigation_id=state["investigation_id"],
+                status="APPROVED",
+                approver=approver,
+                comments=comments,
+                reason=reason,
+            )
+            self.storage.log_workflow_stage(
+                case_id=state["investigation_id"],
+                stage="handle_approval_decision",
+                status="APPROVED",
+                details={"approver": approver, "comments": comments},
+            )
+            return {
+                "approval_status": "APPROVED",
+                "status": "APPROVED",
+                "rejection_reason": None,
+            }
+        else:
+            # Human rejected / requested revision
+            current_rev = state.get("revision_count", 0)
+            max_rev = state.get("max_revisions", 2)
+
+            snapshot = CandidateScheduleSnapshot(
+                schedule_id=state.get("candidate_schedule_id", f"sched-v{current_rev+1}"),
+                version=current_rev + 1,
+                rule=state.get("aps_proposal", {}).get("recommended_rule", "Forward ASAP"),
+                kpis=state.get("candidate_kpis", {}),
+                validation_report=state.get("validation_report", {}),
+                operations_count=len(state.get("candidate_schedule", [])),
+                aps_execution_time_ms=state.get("aps_execution_time_ms", 0.0),
+            )
+            history = list(state.get("candidate_history", []))
+            history.append(snapshot.model_dump())
+
+            if current_rev < max_rev:
+                new_rev = current_rev + 1
+                current_rule = state.get("aps_proposal", {}).get("recommended_rule", "Forward ASAP")
+                rules = ["Forward ASAP", "Minimize Setups", "Backward from Due Date"]
+
+                combined_text = f"{comments or ''} {reason or ''}".lower()
+                if "backward" in combined_text or "due date" in combined_text:
+                    new_rule = "Backward from Due Date"
+                elif "minimize setups" in combined_text or "setups" in combined_text:
+                    new_rule = "Minimize Setups"
+                elif "forward" in combined_text or "asap" in combined_text:
+                    new_rule = "Forward ASAP"
+                else:
+                    new_rule = rules[(rules.index(current_rule) + 1) % len(rules)] if current_rule in rules else "Minimize Setups"
+
+                proposal = dict(state.get("aps_proposal", {}))
+                proposal["recommended_rule"] = new_rule
+
+                warnings = list(state.get("warnings", []))
+                warnings.append(
+                    f"Revision {new_rev}/{max_rev} requested by {approver}: '{reason}'. "
+                    f"Switched dispatch rule to '{new_rule}'."
+                )
+
+                self.storage.record_approval_decision(
+                    investigation_id=state["investigation_id"],
+                    status="REVISION_REQUESTED",
+                    approver=approver,
+                    comments=comments,
+                    reason=reason,
+                )
+                self.storage.log_workflow_stage(
+                    case_id=state["investigation_id"],
+                    stage="handle_approval_decision",
+                    status="REVISION_REQUESTED",
+                    details={"revision": new_rev, "new_rule": new_rule, "reason": reason},
+                )
+
+                return {
+                    "revision_count": new_rev,
+                    "rejection_reason": reason,
+                    "approval_status": "REVISION_REQUESTED",
+                    "status": "REVISING_PROPOSAL",
+                    "aps_proposal": proposal,
+                    "candidate_history": history,
+                    "approval_decision": None,
+                    "warnings": warnings,
+                }
+            else:
+                self.storage.record_approval_decision(
+                    investigation_id=state["investigation_id"],
+                    status="REJECTED_FINAL",
+                    approver=approver,
+                    comments=comments,
+                    reason=reason,
+                )
+                self.storage.log_workflow_stage(
+                    case_id=state["investigation_id"],
+                    stage="handle_approval_decision",
+                    status="REJECTED_FINAL",
+                    details={"max_revisions": max_rev, "reason": reason},
+                )
+                return {
+                    "approval_status": "REJECTED_FINAL",
+                    "status": "REJECTED_FINAL",
+                    "rejection_reason": reason,
+                    "candidate_history": history,
+                }
+
+    def _route_after_decision(self, state: AgentWorkflowState) -> str:
+        """Route to APS revision loop if revision requested, else finalize."""
+        status = state.get("approval_status")
+        if status == "REVISION_REQUESTED":
+            return "revise"
+        return "finalize"
+
+    def _node_finalize_decision(self, state: AgentWorkflowState) -> Dict[str, Any]:
+        """Finalize simulated planning decision and update persistent records."""
+        now = datetime.now(timezone.utc).isoformat()
+        current_status = state.get("status")
+
+        if current_status == "APPROVED" or state.get("approval_status") == "APPROVED":
+            final_status = "COMPLETED_APPROVED"
+            disr = state.get("disruption_details") or {}
+            record = HistoricalCaseRecord(
+                case_id=state["investigation_id"],
+                scenario=disr.get("scenario", "Unknown"),
+                disruptions=[disr] if disr else [],
+                actions_taken=[
+                    f"Selected APS rule: {state.get('aps_proposal', {}).get('recommended_rule')}",
+                    f"Generated schedule {state.get('candidate_schedule_id')}",
+                    f"Approved by planner {state.get('approval_decision', {}).get('approver')}",
+                ],
+                initial_kpis={},
+                revised_kpis=state.get("candidate_kpis", {}),
+                human_feedback=state.get("approval_decision", {}).get("comments"),
+                created_at=now,
+            )
+            self.storage.save_historical_case(record)
+        elif current_status in ("REJECTED_FINAL", "REJECTED") or state.get("approval_status") == "REJECTED_FINAL":
+            final_status = "COMPLETED_REJECTED"
+        elif current_status == "VALIDATION_FAILED":
+            final_status = "VALIDATION_FAILED"
+        else:
+            final_status = current_status or "COMPLETED"
+
+        self.storage.log_workflow_stage(
+            case_id=state["investigation_id"],
+            stage="finalize_decision",
+            status=final_status,
+            details={
+                "schedule_id": state.get("candidate_schedule_id"),
+                "approval_status": state.get("approval_status"),
+                "final_status": final_status,
+            },
+        )
+
+        return {
+            "status": final_status,
+            "final_decision_timestamp": now,
+        }
+
+    # --------------------------------------------------------------------------
     # Public API
     # --------------------------------------------------------------------------
 
@@ -465,8 +872,9 @@ class ProductionSchedulingAgent:
         investigation_id: Optional[str] = None,
         max_iterations: Optional[int] = None,
         max_tool_calls: Optional[int] = None,
+        auto_plan: bool = False,
     ) -> AgentWorkflowState:
-        """Run or resume an investigation workflow thread."""
+        """Run or resume an investigation workflow thread (stops at APS proposal unless auto_plan=True)."""
         inv_id = investigation_id or f"inv-{uuid.uuid4().hex[:8]}"
         config = {"configurable": {"thread_id": inv_id}}
 
@@ -475,11 +883,102 @@ class ProductionSchedulingAgent:
             "disruption_id": disruption_id,
             "max_iterations": max_iterations or self.max_iterations,
             "max_tool_calls": max_tool_calls or self.max_tool_calls,
+            "auto_plan": auto_plan,
         }
 
-        # Invoke the compiled graph
         final_state = self.graph.invoke(initial_state, config=config)
         return final_state
+
+    def plan_disruption(
+        self,
+        disruption_id: str,
+        investigation_id: Optional[str] = None,
+        max_iterations: Optional[int] = None,
+        max_tool_calls: Optional[int] = None,
+        max_revisions: int = 2,
+    ) -> AgentWorkflowState:
+        """Execute end-to-end planning workflow from disruption investigation to human approval pause."""
+        inv_id = investigation_id or f"inv-{uuid.uuid4().hex[:8]}"
+        config = {"configurable": {"thread_id": inv_id}}
+
+        initial_state: AgentWorkflowState = {
+            "investigation_id": inv_id,
+            "disruption_id": disruption_id,
+            "max_iterations": max_iterations or self.max_iterations,
+            "max_tool_calls": max_tool_calls or self.max_tool_calls,
+            "max_validation_retries": 2,
+            "validation_attempts": 0,
+            "max_revisions": max_revisions,
+            "revision_count": 0,
+            "candidate_history": [],
+            "auto_plan": True,
+        }
+
+        final_state = self.graph.invoke(initial_state, config=config)
+        return final_state
+
+    def submit_approval(
+        self,
+        investigation_id: str,
+        approved: bool,
+        approver: str,
+        comments: Optional[str] = None,
+        reason: Optional[str] = None,
+    ) -> AgentWorkflowState:
+        """Submit a formal human approval or rejection decision and resume workflow."""
+        # Safety Boundary: AI agent cannot approve its own proposal
+        if not approver or approver.strip().lower() in ("agent", "system", "llm", "ai", "auto", "automated"):
+            raise ValueError(
+                "Safety boundary violation: The AI agent cannot approve its own scheduling proposal. "
+                "Human approval by an authorized human planner is strictly required."
+            )
+
+        current_state = self.get_investigation_state(investigation_id)
+        if not current_state:
+            raise ValueError(f"Investigation '{investigation_id}' not found in SQLite checkpoint store.")
+
+        # Safety Check: Must be awaiting approval
+        status = current_state.get("status")
+        app_status = current_state.get("approval_status")
+        if status != "PENDING_APPROVAL" and app_status != "PENDING_APPROVAL":
+            raise ValueError(
+                f"Investigation '{investigation_id}' is in status '{status}' (approval: '{app_status}'). "
+                f"Only investigations in 'PENDING_APPROVAL' status can be approved or rejected."
+            )
+
+        # Safety Check: Must have passed independent validation
+        val_report = current_state.get("validation_report") or {}
+        if approved and not val_report.get("is_valid", False):
+            raise ValueError(
+                "Safety boundary violation: Candidate schedule failed independent constraint validation "
+                "and cannot be approved for production execution."
+            )
+
+        if not approved and not (reason or comments):
+            raise ValueError("Rejection requires an explicit reason explaining the planner's decision.")
+
+        decision: Dict[str, Any] = {
+            "schedule_id": current_state.get("candidate_schedule_id"),
+            "approved": approved,
+            "status": "APPROVED" if approved else "REJECTED",
+            "approver": approver.strip(),
+            "decision_timestamp": datetime.now(timezone.utc).isoformat(),
+            "comments": comments,
+            "reason": reason or comments,
+        }
+
+        config = {"configurable": {"thread_id": investigation_id}}
+        self.graph.update_state(config, {"approval_decision": decision})
+        final_state = self.graph.invoke(None, config=config)
+        return final_state
+
+    def list_pending_approvals(self) -> List[Dict[str, Any]]:
+        """List all candidate schedules currently awaiting human planner approval."""
+        return self.storage.list_pending_approvals()
+
+    def get_approval_details(self, investigation_id: str) -> Optional[Dict[str, Any]]:
+        """Retrieve full approval record and candidate history for an investigation."""
+        return self.storage.get_approval_record(investigation_id)
 
     def get_investigation_state(self, investigation_id: str) -> Optional[Dict[str, Any]]:
         """Retrieve historical state from SQLite checkpoints by investigation thread ID."""

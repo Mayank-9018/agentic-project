@@ -2,6 +2,8 @@
 from src.agent.models import (
     AgentWorkflowState,
     APSPlanProposal,
+    ApprovalDecisionRecord,
+    CandidateScheduleSnapshot,
     EvidenceItem,
     EvidenceSourceType,
     ImpactAssessment,
@@ -15,4 +17,6 @@ __all__ = [
     "ImpactAssessment",
     "APSPlanProposal",
     "ToolExecutionRecord",
+    "CandidateScheduleSnapshot",
+    "ApprovalDecisionRecord",
 ]

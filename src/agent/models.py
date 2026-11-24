@@ -110,3 +110,48 @@ class AgentWorkflowState(TypedDict, total=False):
     agent_reasoning: str
     errors: List[str]
     warnings: List[str]
+
+    # M6 Candidate Schedule & APS Execution
+    auto_plan: bool  # Whether workflow should proceed to run APS and schedule validation
+    candidate_schedule_id: Optional[str]
+    candidate_schedule: Optional[List[Dict[str, Any]]]
+    candidate_kpis: Optional[Dict[str, Any]]
+    aps_execution_time_ms: float
+
+    # M6 Validation
+    validation_report: Optional[Dict[str, Any]]
+    validation_attempts: int
+    max_validation_retries: int
+
+    # M6 Human Approval & Revision Governance
+    approval_status: str  # "NONE", "PENDING_APPROVAL", "APPROVED", "REJECTED", "REVISION_REQUESTED", "REJECTED_FINAL", "REJECTED_VALIDATION"
+    approval_decision: Optional[Dict[str, Any]]
+    rejection_reason: Optional[str]
+    revision_count: int
+    max_revisions: int
+    candidate_history: List[Dict[str, Any]]
+    final_decision_timestamp: Optional[str]
+
+
+class CandidateScheduleSnapshot(BaseModel):
+    """Immutable snapshot of a candidate production schedule iteration."""
+    schedule_id: str
+    version: int
+    rule: str
+    kpis: Dict[str, Any]
+    validation_report: Dict[str, Any]
+    operations_count: int
+    aps_execution_time_ms: float
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+
+class ApprovalDecisionRecord(BaseModel):
+    """Structured audit record of human planner approval or rejection."""
+    schedule_id: str
+    approved: bool
+    status: str  # "APPROVED", "REJECTED", "REVISION_REQUESTED"
+    approver: str
+    decision_timestamp: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    comments: Optional[str] = None
+    reason: Optional[str] = None
+

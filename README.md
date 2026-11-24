@@ -221,9 +221,49 @@ Traces multi-hop propagation paths from disruption events to machines/materials,
 
 ---
 
+### 5. Autonomous Planning, Schedule Validation, and Human Approval (Milestones 5 & 6)
+
+#### Run Autonomous Disruption Investigation
+```powershell
+python cli.py agent-investigate MAC-001-D1
+```
+Runs the bounded LangGraph reasoning loop, autonomously querying operational tools, Knowledge Graph, and RAG to produce a structured `ImpactAssessment` and `APSPlanProposal`.
+
+#### Run End-to-End Dynamic Planning
+```powershell
+python cli.py plan MAC-001-D1
+```
+Executes the full pipeline: investigates disruption, generates candidate schedule via `DummyAPSAdapter`, audits schedule via `IndependentScheduleValidator`, and pauses at persistent SQLite `human_approval` checkpoint.
+
+#### View Pending Approvals Queue
+```powershell
+python cli.py pending-approvals
+```
+Lists all candidate schedules awaiting review by a human production planner.
+
+#### Inspect Full Approval & Validation Details
+```powershell
+python cli.py approval-details <investigation_id>
+```
+Displays candidate schedule metrics, constraint audit report, and past revision history.
+
+#### Approve Candidate Schedule
+```powershell
+python cli.py approve <investigation_id> --approver "Jane_Planner" --comment "Approved for simulated execution"
+```
+Finalizes simulated planning decision with `COMPLETED_APPROVED` status. Note: The AI agent cannot approve its own proposal.
+
+#### Reject and Request Controlled Revision
+```powershell
+python cli.py reject <investigation_id> --approver "Jane_Planner" --reason "High setup times. Minimize setups."
+```
+Archives the rejected candidate, adjusts the dispatch rule, and generates a revised candidate schedule (version 2) paused for re-review.
+
+---
+
 ## Running Tests
 
-Run the newly implemented test suite:
+Run the comprehensive test suite (98 tests covering all milestones):
 ```powershell
 python -m unittest discover tests -v
 ```
