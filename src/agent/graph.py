@@ -224,6 +224,22 @@ class ProductionSchedulingAgent:
             else:
                 state.setdefault("warnings", []).append(f"Skipped duplicate tool call: {t_name} with {t_args}")
 
+        self.storage.log_workflow_stage(
+            case_id=state["investigation_id"],
+            stage="llm_reasoning",
+            status=decision.llm_mode.upper(),
+            details={
+                "iteration": iteration,
+                "llm_mode": decision.llm_mode,
+                "prompt_sent": decision.prompt_sent,
+                "raw_response": decision.raw_response,
+                "thought": decision.thought,
+                "planned_tool_calls": filtered_calls,
+                "is_investigation_complete": decision.is_investigation_complete,
+                "recommended_rule": decision.recommended_rule,
+            },
+        )
+
         return {
             "agent_reasoning": decision.thought,
             "is_sufficient": decision.is_investigation_complete,
@@ -279,6 +295,18 @@ class ProductionSchedulingAgent:
                 if name == "get_disruption_details":
                     disruption_details = output
 
+                self.storage.log_workflow_stage(
+                    case_id=state["investigation_id"],
+                    stage="tool_execution",
+                    status="SUCCESS",
+                    details={
+                        "iteration": iteration,
+                        "tool_name": name,
+                        "arguments": args,
+                        "output": output,
+                    },
+                )
+
             except Exception as exc:
                 record = ToolExecutionRecord(
                     tool_name=name,
@@ -290,6 +318,17 @@ class ProductionSchedulingAgent:
                 )
                 tool_history.append(record.model_dump())
                 state.setdefault("errors", []).append(f"Tool {name} error: {exc}")
+                self.storage.log_workflow_stage(
+                    case_id=state["investigation_id"],
+                    stage="tool_execution",
+                    status="ERROR",
+                    details={
+                        "iteration": iteration,
+                        "tool_name": name,
+                        "arguments": args,
+                        "error": str(exc),
+                    },
+                )
 
         return {
             "tool_history": tool_history,
@@ -491,6 +530,12 @@ class ProductionSchedulingAgent:
         )
 
         next_status = "PARTIAL_LIMIT_REACHED" if is_limit_reached else "PROPOSING_APS"
+        self.storage.log_workflow_stage(
+            case_id=state["investigation_id"],
+            stage="impact_assessment",
+            status=next_status,
+            details=assessment.model_dump(),
+        )
         return {
             "impact_assessment": assessment.model_dump(),
             "status": next_status,
@@ -522,6 +567,12 @@ class ProductionSchedulingAgent:
 
         is_limit_reached = state.get("status") == "PARTIAL_LIMIT_REACHED" or state.get("_was_limit_reached", False)
         final_status = "PARTIAL_LIMIT_REACHED" if is_limit_reached else "COMPLETED"
+        self.storage.log_workflow_stage(
+            case_id=state["investigation_id"],
+            stage="aps_proposal",
+            status=final_status,
+            details=proposal.model_dump(),
+        )
         return {
             "aps_proposal": proposal.model_dump(),
             "status": final_status,
@@ -539,7 +590,9 @@ class ProductionSchedulingAgent:
         """Execute heuristic APS scheduler using DummyAPSAdapter with validated inputs."""
         proposal = state.get("aps_proposal") or {}
         order_ids = proposal.get("relevant_affected_orders") or state.get("affected_orders")
-        rule = proposal.get("recommended_rule") or state.get("recommended_rule", "Forward ASAP")
+        raw_rule = proposal.get("recommended_rule") or state.get("recommended_rule", "Forward ASAP")
+        valid_rules = ("Forward ASAP", "Minimize Setups", "Backward from Due Date")
+        rule = raw_rule if raw_rule in valid_rules else "Forward ASAP"
 
         settings = get_settings()
         adapter = DummyAPSAdapter(settings.resolve_dataset_path())

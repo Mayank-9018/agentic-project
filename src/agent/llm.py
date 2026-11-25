@@ -4,20 +4,50 @@ from __future__ import annotations
 import json
 import logging
 from typing import Any, Dict, List, Optional
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from src.config import get_settings
 
 logger = logging.getLogger(__name__)
 
+VALID_DISPATCH_RULES = ("Forward ASAP", "Minimize Setups", "Backward from Due Date")
+
 
 class ToolCallDecision(BaseModel):
     """Structured decision produced by the LLM indicating next tools to invoke or final reasoning."""
-    thought: str
+    thought: str = "Analyzing disruption impact."
     tool_calls: List[Dict[str, Any]] = []
     is_investigation_complete: bool = False
     recommended_rule: str = "Forward ASAP"
     uncertainties: List[str] = []
+    prompt_sent: Optional[str] = None
+    raw_response: Optional[str] = None
+    llm_mode: str = "mock"
+
+    @field_validator("recommended_rule", mode="before")
+    @classmethod
+    def _normalize_rule(cls, v: Any) -> str:
+        if not v or not isinstance(v, str):
+            return "Forward ASAP"
+        cleaned = v.strip().lower()
+        for valid in VALID_DISPATCH_RULES:
+            if valid.lower() == cleaned:
+                return valid
+        if "setup" in cleaned or "minimize" in cleaned:
+            return "Minimize Setups"
+        if "backward" in cleaned or "due" in cleaned:
+            return "Backward from Due Date"
+        return "Forward ASAP"
+
+    @field_validator("tool_calls", "uncertainties", mode="before")
+    @classmethod
+    def _coerce_list(cls, v: Any) -> List[Any]:
+        return v if isinstance(v, list) else []
+
+    @field_validator("is_investigation_complete", mode="before")
+    @classmethod
+    def _coerce_bool(cls, v: Any) -> bool:
+        return bool(v) if v is not None else False
 
 
 class LLMClient:
@@ -77,6 +107,9 @@ class LLMClient:
                 thought=f"Initial investigation: gathering ground truth disruption details and affected orders for {disruption_id}.",
                 tool_calls=tools_to_call,
                 is_investigation_complete=False,
+                prompt_sent=f"[Deterministic Policy] disruption={disruption_id}, iteration={iteration}, evidence_count={len(evidence)}",
+                raw_response=json.dumps({"tool_calls": tools_to_call, "is_investigation_complete": False}),
+                llm_mode="mock",
             )
 
         # Iteration 2: Multi-hop Knowledge Graph topological tracing and machine/material checks
@@ -153,8 +186,20 @@ class LLMClient:
             f"Iteration: {iteration}\n"
             f"Current evidence count: {len(evidence)}\n"
             f"Unresolved questions: {unresolved}\n"
-            f"Tool execution history: {[t.get('tool_name') for t in tool_history]}\n"
-            "Return JSON matching ToolCallDecision schema with keys: 'thought', 'tool_calls', 'is_investigation_complete', 'recommended_rule', 'uncertainties'."
+            f"Tool execution history: {[t.get('tool_name') for t in tool_history]}\n\n"
+            f"Available tools (use format {{\"tool_name\": \"<name>\", \"arguments\": {{...}}}}):\n"
+            f"- get_disruption_details(disruption_id)\n"
+            f"- find_affected_orders(disruption_id)\n"
+            f"- check_alternate_capacity(machine_id)\n"
+            f"- get_material_inventory(material_id)\n"
+            f"- kg_disruption_impact(disruption_id)\n"
+            f"- kg_machine_impact(machine_id)\n"
+            f"- kg_material_dependencies(material_id)\n"
+            f"- rag_retrieve_disruption_guidance(disruption_type)\n\n"
+            f"Valid values for 'recommended_rule' MUST be one of: {list(VALID_DISPATCH_RULES)}.\n"
+            "Return valid JSON matching ToolCallDecision schema with keys: "
+            "'thought' (string), 'tool_calls' (list), 'is_investigation_complete' (boolean), "
+            "'recommended_rule' (string), 'uncertainties' (list of strings)."
         )
         try:
             response = self._client.models.generate_content(
@@ -167,8 +212,17 @@ class LLMClient:
             if "{" in text and "}" in text:
                 json_str = text[text.find("{") : text.rfind("}") + 1]
                 data = json.loads(json_str)
+                data["prompt_sent"] = prompt
+                data["raw_response"] = text
+                data["llm_mode"] = "live_gemini"
                 return ToolCallDecision(**data)
+            fallback_reason = "Response did not contain valid JSON."
         except Exception as exc:
+            fallback_reason = str(exc)
             logger.warning("Live Gemini call failed (%s); using deterministic mock fallback.", exc)
 
-        return self._mock_plan_next_step(disruption_id, iteration, evidence, tool_history)
+        fallback = self._mock_plan_next_step(disruption_id, iteration, evidence, tool_history)
+        fallback.prompt_sent = prompt
+        fallback.raw_response = f"[Fallback to deterministic mock] Reason: {fallback_reason}"
+        fallback.llm_mode = "fallback_mock"
+        return fallback

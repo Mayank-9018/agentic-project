@@ -15,14 +15,14 @@
       background-size: 22px 22px;
     }
     .easyui-card {
-      background: rgba(255, 255, 255, 0.94);
+      background: rgba(255, 255, 255, 0.95);
       backdrop-filter: blur(8px);
       border: 1px solid #e4e4e7;
       border-radius: 16px;
       box-shadow: 0 1px 3px rgba(0,0,0,0.03), 0 6px 18px rgba(0,0,0,0.02);
     }
     .easyui-spring {
-      transition: all 260ms cubic-bezier(0.22, 1, 0.36, 1);
+      transition: all 240ms cubic-bezier(0.22, 1, 0.36, 1);
     }
     .easyui-press {
       transition: transform 130ms cubic-bezier(0.22, 1, 0.36, 1), background-color 160ms ease;
@@ -54,13 +54,14 @@
         success: "bg-emerald-600 text-white hover:bg-emerald-500 shadow-sm",
         danger: "bg-rose-600 text-white hover:bg-rose-500 shadow-sm",
         soft: "bg-zinc-100 text-zinc-700 hover:bg-zinc-200/80",
+        outline: "bg-white text-zinc-700 border border-zinc-200 hover:bg-zinc-50",
       };
       return (
         <button
           type="button"
           onClick={onClick}
           disabled={disabled || loading}
-          className={`easyui-press inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed ${styles[variant]} ${className}`}
+          className={`easyui-press inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed ${styles[variant]} ${className}`}
         >
           {loading && (
             <svg className="animate-spin h-4 w-4" viewBox="0 0 24 24" fill="none">
@@ -75,52 +76,31 @@
 
     const StatusPill = ({ status }) => {
       const cfg = {
-        PENDING_APPROVAL: ["bg-amber-50 text-amber-800 border-amber-200", "Waiting for Your Approval"],
-        COMPLETED_APPROVED: ["bg-emerald-50 text-emerald-800 border-emerald-200", "Approved & Saved"],
+        PENDING_APPROVAL: ["bg-amber-50 text-amber-800 border-amber-200", "Waiting for Approval"],
+        COMPLETED_APPROVED: ["bg-emerald-50 text-emerald-800 border-emerald-200", "Approved"],
+        APPROVED: ["bg-emerald-50 text-emerald-800 border-emerald-200", "Approved"],
         COMPLETED_REJECTED: ["bg-rose-50 text-rose-800 border-rose-200", "Rejected Final"],
+        REJECTED_FINAL: ["bg-rose-50 text-rose-800 border-rose-200", "Rejected Final"],
+        REVISION_REQUESTED: ["bg-indigo-50 text-indigo-800 border-indigo-200", "Revised"],
         VALIDATION_FAILED: ["bg-rose-50 text-rose-800 border-rose-200", "Safety Check Failed"],
       }[status] || ["bg-zinc-100 text-zinc-700 border-zinc-200", status || "Ready"];
       return (
-        <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium border ${cfg[0]}`}>
+        <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium border ${cfg[0]}`}>
           <span className="w-1.5 h-1.5 rounded-full bg-current" />
           {cfg[1]}
         </span>
       );
     };
 
-    const Accordion = ({ title, subtitle, children }) => {
-      const [open, setOpen] = useState(false);
-      return (
-        <div className="easyui-card overflow-hidden">
-          <button
-            type="button"
-            onClick={() => setOpen(!open)}
-            className="w-full px-6 py-4 flex items-center justify-between text-left hover:bg-zinc-50/80 easyui-spring"
-          >
-            <div>
-              <div className="text-sm font-semibold text-zinc-900">{title}</div>
-              {subtitle && <div className="text-xs text-zinc-500 mt-0.5">{subtitle}</div>}
-            </div>
-            <svg
-              className={`w-4 h-4 text-zinc-500 easyui-spring ${open ? "rotate-180" : ""}`}
-              fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2"
-            >
-              <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
-            </svg>
-          </button>
-          {open && <div className="px-6 pb-5 pt-2 border-t border-zinc-100">{children}</div>}
-        </div>
-      );
-    };
-
-    // --- EasyUI 5-Step Flow Bar ---
+    // --- 2. Clickable Agent Flow Stepper + Agent Thinking Drawer ---
     const SimpleFlowStepper = ({ state, loading }) => {
+      const [selectedStep, setSelectedStep] = useState(null);
       const status = state?.status;
       const rev = state?.revision_count || 0;
 
       const steps = [
         { title: "1. Understand Issue", sub: state ? state.disruption_id : "Plain-language input" },
-        { title: "2. Knowledge Graph", sub: state ? `${state.affected_orders?.length || 0} orders traced` : "Find connected impact" },
+        { title: "2. Knowledge Graph", sub: state ? `${state.tool_call_count || 0} tools · ${state.affected_orders?.length || 0} orders` : "Find connected impact" },
         { title: "3. Build Schedule", sub: state?.aps_proposal?.recommended_rule || "APS scheduling engine" },
         { title: "4. Safety Check", sub: state?.validation_report?.is_valid ? "0 conflicts found" : "Verify constraints" },
         { title: "5. Your Approval", sub: status === "PENDING_APPROVAL" ? `Review v${rev + 1}` : (status === "COMPLETED_APPROVED" ? "Finalized" : "Human decision") },
@@ -136,10 +116,155 @@
         return "pending";
       };
 
+      const renderStepThinking = () => {
+        if (selectedStep === null || !state) return null;
+
+        if (selectedStep === 0) {
+          const d = state.disruption_details || {};
+          return (
+            <div className="space-y-2 text-xs">
+              <div className="font-semibold text-zinc-900">Step 1 Thinking: Understanding the Disruption</div>
+              <p className="text-zinc-600">
+                Identified disruption <strong className="font-mono text-zinc-900">{state.disruption_id}</strong> ({d.scenario || "Factory Event"}) affecting{" "}
+                <strong className="font-mono">{d.affected_machine || d.affected_material || "factory orders"}</strong> for{" "}
+                <strong>{d.duration_days ?? 0} day(s)</strong>.
+              </p>
+              {state.agent_reasoning && (
+                <div className="p-3 rounded-xl bg-white border border-zinc-200 text-zinc-700 leading-relaxed">
+                  <span className="font-semibold text-zinc-900">Agent Reasoning: </span>{state.agent_reasoning}
+                </div>
+              )}
+            </div>
+          );
+        }
+
+        if (selectedStep === 1) {
+          const tools = state.tool_history || [];
+          const evidence = state.evidence_items || [];
+          return (
+            <div className="space-y-3 text-xs">
+              <div className="font-semibold text-zinc-900">
+                Step 2 Thinking: Autonomous Investigation ({state.iteration || 1} reasoning iterations, {tools.length} tool calls)
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-semibold uppercase text-zinc-500">Tools Selected by Agent</div>
+                  {tools.map((t, i) => (
+                    <div key={i} className="p-2 rounded-lg bg-white border border-zinc-200 flex items-center justify-between">
+                      <span className="font-mono font-semibold text-zinc-800">{t.tool_name}</span>
+                      <span className="font-mono text-[11px] text-zinc-500 truncate max-w-[180px]">{JSON.stringify(t.arguments)}</span>
+                    </div>
+                  ))}
+                </div>
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-semibold uppercase text-zinc-500">Evidence & Facts Retained</div>
+                  <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1">
+                    {evidence.map((ev, i) => (
+                      <div key={i} className="p-2 rounded-lg bg-white border border-zinc-200 text-zinc-700">
+                        <span className="inline-block px-1.5 py-0.5 mr-1.5 rounded bg-zinc-100 text-zinc-700 font-mono text-[10px]">
+                          {ev.is_confirmed_fact ? "FACT" : ev.source_type}
+                        </span>
+                        {ev.claim}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        }
+
+        if (selectedStep === 2) {
+          const ia = state.impact_assessment || {};
+          const prop = state.aps_proposal || {};
+          return (
+            <div className="space-y-2.5 text-xs">
+              <div className="font-semibold text-zinc-900">Step 3 Thinking: Impact Assessment & APS Scheduling Proposal</div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="p-3 rounded-xl bg-white border border-zinc-200 space-y-1">
+                  <div className="font-semibold text-zinc-800">Impact Scope</div>
+                  <div className="text-zinc-600">Machines: {(ia.confirmed_affected_machines || []).join(", ") || "None"}</div>
+                  <div className="text-zinc-600">Products: {(ia.affected_products || []).join(", ") || "None"}</div>
+                  <div className="text-zinc-600">Orders Scoped: {(ia.potentially_affected_orders || []).length} orders</div>
+                  {(ia.capacity_risks || []).concat(ia.material_risks || []).map((r, i) => (
+                    <div key={i} className="text-amber-800">• {r}</div>
+                  ))}
+                </div>
+                <div className="p-3 rounded-xl bg-white border border-zinc-200 space-y-1">
+                  <div className="font-semibold text-zinc-800">APS Input Proposal</div>
+                  <div className="text-zinc-600">Dispatch Rule: <strong className="text-zinc-900">{prop.recommended_rule}</strong></div>
+                  <div className="text-zinc-600">Execution Time: <strong>{state.aps_execution_time_ms || 0} ms</strong></div>
+                  {(prop.known_constraints || []).map((c, i) => (
+                    <div key={i} className="text-zinc-500">• {c}</div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          );
+        }
+
+        if (selectedStep === 3) {
+          const v = state.validation_report || {};
+          return (
+            <div className="space-y-2 text-xs">
+              <div className="font-semibold text-zinc-900">Step 4 Thinking: Independent Constraint Validation</div>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                <div className="p-2.5 rounded-lg bg-white border border-zinc-200">
+                  <div className="text-zinc-500">Ops Checked</div>
+                  <div className="font-bold text-zinc-900 mt-0.5">{v.total_operations_checked ?? 0}</div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-white border border-zinc-200">
+                  <div className="text-zinc-500">Collisions</div>
+                  <div className="font-bold text-emerald-700 mt-0.5">{v.collision_count ?? 0}</div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-white border border-zinc-200">
+                  <div className="text-zinc-500">Precedence</div>
+                  <div className="font-bold text-emerald-700 mt-0.5">{v.precedence_violation_count ?? 0}</div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-white border border-zinc-200">
+                  <div className="text-zinc-500">Eligibility</div>
+                  <div className="font-bold text-emerald-700 mt-0.5">{v.eligibility_violation_count ?? 0}</div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-white border border-zinc-200">
+                  <div className="text-zinc-500">Calendar</div>
+                  <div className="font-bold text-emerald-700 mt-0.5">{v.calendar_violation_count ?? 0}</div>
+                </div>
+              </div>
+              {v.warnings?.length > 0 && (
+                <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900">
+                  <strong>Note:</strong> {v.warnings[0]} {v.warnings.length > 1 ? `(+${v.warnings.length - 1} more delay notices)` : ""}
+                </div>
+              )}
+            </div>
+          );
+        }
+
+        if (selectedStep === 4) {
+          const dec = state.approval_decision;
+          return (
+            <div className="space-y-2 text-xs">
+              <div className="font-semibold text-zinc-900">Step 5: Human Governance & Revision State</div>
+              <div className="p-3 rounded-xl bg-white border border-zinc-200 text-zinc-700 space-y-1">
+                <div>Current Status: <strong>{state.status}</strong> (Revisions used: {state.revision_count || 0} / {state.max_revisions || 2})</div>
+                {dec ? (
+                  <div>Decision by <strong>{dec.approver}</strong>: {dec.status} — "{dec.comments || dec.reason || "No comment"}"</div>
+                ) : (
+                  <div>Workflow is paused in SQLite checkpoint <span className="font-mono">{state.investigation_id}</span> awaiting human approval.</div>
+                )}
+              </div>
+            </div>
+          );
+        }
+        return null;
+      };
+
       return (
-        <div className="easyui-card p-5">
-          <div className="flex items-center justify-between mb-3">
-            <span className="text-xs font-semibold uppercase tracking-wider text-zinc-500">How the Agent Flow is Going</span>
+        <div className="easyui-card p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <span className="text-xs font-semibold uppercase tracking-wider text-zinc-500">How the Agent Flow is Going</span>
+              {state && <span className="ml-2 text-xs text-zinc-400">(Click any step to inspect agent thinking)</span>}
+            </div>
             {rev > 0 && (
               <span className="text-xs font-medium text-indigo-700 bg-indigo-50 px-2.5 py-0.5 rounded-full border border-indigo-200">
                 Revision #{rev}
@@ -149,6 +274,7 @@
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
             {steps.map((s, i) => {
               const st = getStepState(i);
+              const isSelected = selectedStep === i && state;
               const cls = {
                 done: "border-emerald-200 bg-emerald-50/70 text-emerald-900",
                 active: "border-amber-300 bg-amber-50 text-amber-950 ring-2 ring-amber-200/70",
@@ -162,7 +288,15 @@
                 pending: "bg-zinc-300",
               }[st];
               return (
-                <div key={i} className={`rounded-xl border p-3 easyui-spring ${cls}`}>
+                <button
+                  key={i}
+                  type="button"
+                  disabled={!state}
+                  onClick={() => setSelectedStep(isSelected ? null : i)}
+                  className={`text-left rounded-xl border p-3 easyui-spring ${cls} ${
+                    state ? "cursor-pointer hover:-translate-y-0.5 hover:shadow-xs" : "cursor-default"
+                  } ${isSelected ? "ring-2 ring-zinc-900 border-zinc-900" : ""}`}
+                >
                   <div className="flex items-center gap-2">
                     <span className="relative flex h-2.5 w-2.5 shrink-0">
                       {st === "active" && <span className="animate-pulse-ring absolute inline-flex h-full w-full rounded-full bg-amber-400" />}
@@ -171,38 +305,47 @@
                     <span className="text-xs font-semibold truncate">{s.title}</span>
                   </div>
                   <div className="text-[11px] opacity-80 mt-1 truncate">{s.sub}</div>
-                </div>
+                </button>
               );
             })}
           </div>
+
+          {selectedStep !== null && state && (
+            <div className="rounded-xl border border-zinc-200 bg-zinc-50/80 p-4 easyui-spring">
+              {renderStepThinking()}
+            </div>
+          )}
         </div>
       );
     };
 
-    // --- Interactive SVG Knowledge Graph Visualizer ---
+    // --- 3. Full Knowledge Graph Visualizer (All Greyed, Relevant Highlighted) ---
     const KnowledgeGraphView = ({ kg }) => {
       const [selectedNodeId, setSelectedNodeId] = useState(null);
 
       const layout = useMemo(() => {
-        if (!kg || !kg.nodes || kg.nodes.length === 0) return { nodes: [], edges: [], height: 220 };
+        if (!kg || !kg.nodes || kg.nodes.length === 0) return { nodes: [], positioned: {}, edges: [], height: 340 };
         const layers = [[], [], [], []];
         kg.nodes.forEach(n => {
           const l = Math.min(3, Math.max(0, n.layer ?? 1));
           layers[l].push(n);
         });
 
+        // Sort so relevant nodes appear cleanly near the top of each column
+        layers.forEach(col => col.sort((a, b) => (b.relevant ? 1 : 0) - (a.relevant ? 1 : 0)));
+
         const maxRows = Math.max(1, ...layers.map(l => l.length));
-        const height = Math.max(230, maxRows * 52 + 40);
-        const colX = [90, 290, 500, 710];
+        const height = Math.max(360, maxRows * 30 + 50);
+        const colX = [90, 290, 500, 720];
         const positioned = {};
 
         layers.forEach((group, colIdx) => {
-          const stepY = height / (group.length + 1);
+          const stepY = (height - 30) / (group.length + 1);
           group.forEach((node, rowIdx) => {
             positioned[node.id] = {
               ...node,
               x: colX[colIdx],
-              y: stepY * (rowIdx + 1),
+              y: 25 + stepY * (rowIdx + 1),
             };
           });
         });
@@ -224,22 +367,25 @@
         Product: { fill: "#eef2ff", stroke: "#6366f1", text: "#312e81" },
         ProductionOrder: { fill: "#ecfdf5", stroke: "#10b981", text: "#064e3b" },
       };
+      const greyStyle = { fill: "#f4f4f5", stroke: "#d4d4d8", text: "#a1a1aa" };
 
-      const isConnected = (nid) => {
-        if (!selectedNodeId) return true;
-        if (nid === selectedNodeId) return true;
-        return layout.edges.some(
-          e => (e.source === selectedNodeId && e.target === nid) || (e.target === selectedNodeId && e.source === nid)
-        );
+      const isFocused = (nid, isRel) => {
+        if (selectedNodeId) {
+          if (nid === selectedNodeId) return true;
+          return layout.edges.some(
+            e => (e.source === selectedNodeId && e.target === nid) || (e.target === selectedNodeId && e.source === nid)
+          );
+        }
+        return isRel;
       };
 
       return (
-        <div className="easyui-card p-6 space-y-5">
+        <div className="easyui-card p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-base font-bold text-zinc-900">Knowledge Graph: What is Connected</h2>
+              <h2 className="text-base font-bold text-zinc-900">Factory Knowledge Graph (Relevant Highlighted)</h2>
               <p className="text-xs text-zinc-500 mt-0.5">
-                Click any node to highlight its connections across the factory ({kg.total_graph_nodes} total entities, {kg.total_graph_edges} links)
+                Showing {kg.displayed_nodes} factory entities ({kg.relevant_nodes_count} relevant highlighted, rest greyed out). Click any node to inspect links.
               </p>
             </div>
             <div className="flex items-center gap-2 text-[11px]">
@@ -247,80 +393,79 @@
               <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200">Resource</span>
               <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-800 border border-indigo-200">Product</span>
               <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200">Order</span>
+              <span className="px-2 py-0.5 rounded-md bg-zinc-100 text-zinc-500 border border-zinc-200">Unrelated (Greyed)</span>
             </div>
           </div>
 
-          {/* SVG Graph Canvas */}
-          <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 overflow-x-auto">
-            <svg viewBox={`0 0 820 ${layout.height}`} className="w-full min-w-[640px] h-auto select-none">
+          <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 overflow-auto max-h-[460px]">
+            <svg viewBox={`0 0 830 ${layout.height}`} className="w-full min-w-[660px] h-auto select-none">
               <defs>
-                <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#a1a1aa" />
+                <marker id="arrow-grey" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#d4d4d8" />
                 </marker>
-                <marker id="arrow-active" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <marker id="arrow-hi" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                   <path d="M 0 1 L 10 5 L 0 9 z" fill="#18181b" />
                 </marker>
               </defs>
 
-              {/* Column Headers */}
               <text x="90" y="18" textAnchor="middle" className="fill-zinc-400 text-[10px] font-semibold uppercase">Disruption</text>
-              <text x="290" y="18" textAnchor="middle" className="fill-zinc-400 text-[10px] font-semibold uppercase">Affected Resource</text>
+              <text x="290" y="18" textAnchor="middle" className="fill-zinc-400 text-[10px] font-semibold uppercase">Machines & Materials</text>
               <text x="500" y="18" textAnchor="middle" className="fill-zinc-400 text-[10px] font-semibold uppercase">Products</text>
-              <text x="710" y="18" textAnchor="middle" className="fill-zinc-400 text-[10px] font-semibold uppercase">Orders (Sample)</text>
+              <text x="720" y="18" textAnchor="middle" className="fill-zinc-400 text-[10px] font-semibold uppercase">All 25 Orders</text>
 
-              {/* Edges */}
-              {layout.edges.map((e, idx) => {
-                const s = layout.positioned[e.source];
-                const t = layout.positioned[e.target];
-                if (!s || !t) return null;
-                const active = !selectedNodeId || e.source === selectedNodeId || e.target === selectedNodeId;
-                const x1 = s.x + 68;
-                const y1 = s.y;
-                const x2 = t.x - 72;
-                const y2 = t.y;
-                const mx = (x1 + x2) / 2;
-                return (
-                  <g key={idx} opacity={active ? 1 : 0.18} className="easyui-spring">
+              {/* Greyed Edges first, then Highlighted Edges on top */}
+              {[false, true].map(passRelevant =>
+                layout.edges.map((e, idx) => {
+                  const s = layout.positioned[e.source];
+                  const t = layout.positioned[e.target];
+                  if (!s || !t) return null;
+                  const hi = selectedNodeId
+                    ? (e.source === selectedNodeId || e.target === selectedNodeId)
+                    : e.relevant;
+                  if (hi !== passRelevant) return null;
+
+                  const x1 = s.x + 66;
+                  const y1 = s.y;
+                  const x2 = t.x - 68;
+                  const y2 = t.y;
+                  const mx = (x1 + x2) / 2;
+                  return (
                     <path
+                      key={`${passRelevant}-${idx}`}
                       d={`M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`}
                       fill="none"
-                      stroke={selectedNodeId && active ? "#18181b" : "#cbd5e1"}
-                      strokeWidth={selectedNodeId && active ? 2 : 1.5}
-                      markerEnd={selectedNodeId && active ? "url(#arrow-active)" : "url(#arrow)"}
+                      stroke={hi ? "#18181b" : "#e4e4e7"}
+                      strokeWidth={hi ? 1.8 : 1}
+                      opacity={hi ? 0.85 : 0.6}
+                      markerEnd={hi ? "url(#arrow-hi)" : "url(#arrow-grey)"}
                     />
-                  </g>
-                );
-              })}
+                  );
+                })
+              )}
 
               {/* Nodes */}
               {layout.nodes.map((n) => {
-                const c = nodeColors[n.type] || { fill: "#f4f4f5", stroke: "#a1a1aa", text: "#18181b" };
-                const active = isConnected(n.id);
+                const hi = isFocused(n.id, n.relevant);
+                const c = hi ? (nodeColors[n.type] || greyStyle) : greyStyle;
                 const isSelected = selectedNodeId === n.id;
                 const shortLabel = n.label.length > 18 ? n.label.slice(0, 16) + "…" : n.label;
                 return (
                   <g
                     key={n.id}
-                    transform={`translate(${n.x - 68}, ${n.y - 17})`}
+                    transform={`translate(${n.x - 66}, ${n.y - 12})`}
                     onClick={() => setSelectedNodeId(isSelected ? null : n.id)}
                     className="cursor-pointer easyui-spring"
-                    opacity={active ? 1 : 0.25}
+                    opacity={hi ? 1 : 0.55}
                   >
                     <rect
-                      width="136"
-                      height="34"
-                      rx="10"
+                      width="132"
+                      height="24"
+                      rx="7"
                       fill={c.fill}
                       stroke={isSelected ? "#18181b" : c.stroke}
-                      strokeWidth={isSelected ? 2.2 : 1.4}
+                      strokeWidth={isSelected ? 2 : (hi ? 1.4 : 1)}
                     />
-                    <text
-                      x="68"
-                      y="21"
-                      textAnchor="middle"
-                      fill={c.text}
-                      className="text-[11px] font-semibold"
-                    >
+                    <text x="66" y="15.5" textAnchor="middle" fill={c.text} className="text-[10.5px] font-semibold">
                       {shortLabel}
                     </text>
                   </g>
@@ -329,35 +474,508 @@
             </svg>
           </div>
 
-          {/* Plain-English Explanation: How KG was used & How info is retained */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <div className="rounded-xl border border-zinc-200 bg-zinc-50/60 p-4">
+            <div className="rounded-xl border border-zinc-200 bg-zinc-50/60 p-3.5">
               <div className="text-xs font-semibold text-zinc-900 mb-1">1. How the Graph Was Used</div>
               <p className="text-xs text-zinc-600 leading-relaxed">
                 {kg.kg_tools_used?.length > 0
-                  ? `Agent queried ${kg.kg_tools_used.join(", ")} to trace multi-hop links from the disruption to machines, products, and orders.`
-                  : "Agent traversed the factory Knowledge Graph to identify all downstream dependencies."}
+                  ? `Agent queried ${kg.kg_tools_used.join(", ")} to trace dependencies across the factory.`
+                  : "Agent traversed the factory Knowledge Graph to isolate impacted entities."}
               </p>
             </div>
-            <div className="rounded-xl border border-zinc-200 bg-zinc-50/60 p-4">
+            <div className="rounded-xl border border-zinc-200 bg-zinc-50/60 p-3.5">
               <div className="text-xs font-semibold text-zinc-900 mb-1">2. What Was Discovered</div>
               <p className="text-xs text-zinc-600 leading-relaxed">
-                {kg.kg_findings?.[0] || "Identified connected resources, affected product families, and impacted production orders."}
+                {kg.kg_findings?.[0] || "Highlighted connected machines, products, and downstream orders."}
               </p>
             </div>
-            <div className="rounded-xl border border-zinc-200 bg-zinc-50/60 p-4">
+            <div className="rounded-xl border border-zinc-200 bg-zinc-50/60 p-3.5">
               <div className="text-xs font-semibold text-zinc-900 mb-1">3. How Information Was Retained</div>
-              <p className="text-xs text-zinc-600 leading-relaxed">
-                {kg.retention_summary}
-              </p>
+              <p className="text-xs text-zinc-600 leading-relaxed">{kg.retention_summary}</p>
             </div>
           </div>
         </div>
       );
     };
 
+    // --- 5A. History Page ---
+    const HistoryPage = ({ runs, onOpenRun }) => {
+      const [filter, setFilter] = useState("ALL");
+      const filtered = runs.filter(r => filter === "ALL" || r.status === filter);
+
+      return (
+        <div className="space-y-4">
+          <div className="easyui-card p-6 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold text-zinc-900">Disruption & Scheduling History</h2>
+              <p className="text-xs text-zinc-500">All persisted disruption investigations, approvals, and rejections</p>
+            </div>
+            <div className="flex gap-1.5 bg-zinc-100 p-1 rounded-xl">
+              {[
+                { id: "ALL", label: "All" },
+                { id: "PENDING_APPROVAL", label: "Pending" },
+                { id: "APPROVED", label: "Approved" },
+                { id: "REJECTED_FINAL", label: "Rejected" },
+              ].map(f => (
+                <button
+                  key={f.id}
+                  onClick={() => setFilter(f.id)}
+                  className={`px-3 py-1 rounded-lg text-xs font-medium easyui-spring ${
+                    filter === f.id ? "bg-white text-zinc-900 shadow-xs" : "text-zinc-500 hover:text-zinc-800"
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="easyui-card overflow-hidden">
+            {filtered.length === 0 ? (
+              <div className="p-10 text-center text-xs text-zinc-500">No disruption runs match this filter yet.</div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-zinc-50 text-zinc-600 border-b border-zinc-200">
+                    <tr>
+                      <th className="py-3 px-4">Thread ID</th>
+                      <th className="py-3 px-4">Disruption</th>
+                      <th className="py-3 px-4">Schedule</th>
+                      <th className="py-3 px-4">On-Time / Late</th>
+                      <th className="py-3 px-4">Status</th>
+                      <th className="py-3 px-4">Reviewer / Notes</th>
+                      <th className="py-3 px-4 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-100">
+                    {filtered.map(r => (
+                      <tr key={r.investigation_id} className="hover:bg-zinc-50/70">
+                        <td className="py-3 px-4 font-mono font-semibold text-zinc-900">{r.investigation_id}</td>
+                        <td className="py-3 px-4 font-mono text-zinc-700">{r.disruption_id}</td>
+                        <td className="py-3 px-4 font-mono text-zinc-500">{r.schedule_id}</td>
+                        <td className="py-3 px-4">
+                          <span className="text-emerald-600 font-semibold">{r.kpis?.on_time_orders ?? 0}</span> /{" "}
+                          <span className="text-rose-600 font-semibold">{r.kpis?.late_orders ?? 0}</span>
+                        </td>
+                        <td className="py-3 px-4"><StatusPill status={r.status} /></td>
+                        <td className="py-3 px-4 text-zinc-600 max-w-xs truncate">
+                          {r.approver ? `${r.approver}: ${r.comments || r.reason || ""}` : "Awaiting decision"}
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          <PressButton variant="outline" className="px-3 py-1 text-xs" onClick={() => onOpenRun(r.investigation_id)}>
+                            Open
+                          </PressButton>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    };
+
+    // --- 5B. Factory Data Explorer Page ---
+    const DataPage = ({ onSimulateDisruption }) => {
+      const [data, setData] = useState(null);
+      const [tab, setTab] = useState("machines");
+      const [search, setSearch] = useState("");
+
+      useEffect(() => {
+        fetch("/api/data").then(r => r.json()).then(setData);
+      }, []);
+
+      if (!data) {
+        return <div className="easyui-card p-10 text-center text-xs text-zinc-500">Loading factory datasets...</div>;
+      }
+
+      const tabs = [
+        { id: "machines", label: `Machines (${data.machines.length})` },
+        { id: "materials", label: `Materials & Stock (${data.materials.length})` },
+        { id: "products", label: `Products (${data.products.length})` },
+        { id: "orders", label: `Production Orders (${data.orders.length})` },
+        { id: "disruptions", label: `Disruption Scenarios (${data.disruptions.length})` },
+      ];
+
+      const q = search.trim().toLowerCase();
+      const filterRows = (rows) => !q ? rows : rows.filter(r => JSON.stringify(r).toLowerCase().includes(q));
+
+      return (
+        <div className="space-y-4">
+          <div className="easyui-card p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-zinc-900">Factory Master Data Explorer</h2>
+                <p className="text-xs text-zinc-500">Live view of synthetic factory CSV datasets</p>
+              </div>
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search ID, name, stage..."
+                className="px-3 py-1.5 rounded-xl border border-zinc-200 text-xs w-64 bg-white"
+              />
+            </div>
+
+            <div className="flex flex-wrap gap-1.5 bg-zinc-100 p-1 rounded-xl w-fit">
+              {tabs.map(t => (
+                <button
+                  key={t.id}
+                  onClick={() => setTab(t.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium easyui-spring ${
+                    tab === t.id ? "bg-white text-zinc-900 shadow-xs" : "text-zinc-500 hover:text-zinc-800"
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="easyui-card overflow-x-auto max-h-[540px]">
+            {tab === "machines" && (
+              <table className="w-full text-left text-xs">
+                <thead className="bg-zinc-50 text-zinc-600 border-b border-zinc-200 sticky top-0">
+                  <tr>
+                    <th className="py-2.5 px-4">Machine ID</th>
+                    <th className="py-2.5 px-4">Name</th>
+                    <th className="py-2.5 px-4">Stage</th>
+                    <th className="py-2.5 px-4">Hrs/Shift</th>
+                    <th className="py-2.5 px-4">Shifts/Day</th>
+                    <th className="py-2.5 px-4">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-100">
+                  {filterRows(data.machines).map(m => (
+                    <tr key={m.machine_id} className="hover:bg-zinc-50">
+                      <td className="py-2.5 px-4 font-mono font-semibold">{m.machine_id}</td>
+                      <td className="py-2.5 px-4">{m.machine_name}</td>
+                      <td className="py-2.5 px-4 text-zinc-600">{m.production_stage}</td>
+                      <td className="py-2.5 px-4">{m.capacity_hours_per_shift}</td>
+                      <td className="py-2.5 px-4">{m.shifts_per_working_day}</td>
+                      <td className="py-2.5 px-4"><span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700">{m.status}</span></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+
+            {tab === "materials" && (
+              <table className="w-full text-left text-xs">
+                <thead className="bg-zinc-50 text-zinc-600 border-b border-zinc-200 sticky top-0">
+                  <tr>
+                    <th className="py-2.5 px-4">Material ID</th>
+                    <th className="py-2.5 px-4">Name</th>
+                    <th className="py-2.5 px-4">Unit</th>
+                    <th className="py-2.5 px-4">Available</th>
+                    <th className="py-2.5 px-4">Reserved</th>
+                    <th className="py-2.5 px-4">Safety Stock</th>
+                    <th className="py-2.5 px-4">Supplier</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-100">
+                  {filterRows(data.materials).map(m => (
+                    <tr key={m.material_id} className="hover:bg-zinc-50">
+                      <td className="py-2.5 px-4 font-mono font-semibold">{m.material_id}</td>
+                      <td className="py-2.5 px-4">{m.material_name}</td>
+                      <td className="py-2.5 px-4 text-zinc-500">{m.unit}</td>
+                      <td className="py-2.5 px-4 font-semibold text-emerald-700">{m.available_stock}</td>
+                      <td className="py-2.5 px-4">{m.reserved_stock}</td>
+                      <td className="py-2.5 px-4">{m.safety_stock}</td>
+                      <td className="py-2.5 px-4 font-mono text-zinc-500">{m.supplier_id}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+
+            {tab === "products" && (
+              <table className="w-full text-left text-xs">
+                <thead className="bg-zinc-50 text-zinc-600 border-b border-zinc-200 sticky top-0">
+                  <tr>
+                    <th className="py-2.5 px-4">Product ID</th>
+                    <th className="py-2.5 px-4">Name</th>
+                    <th className="py-2.5 px-4">Family</th>
+                    <th className="py-2.5 px-4">Lot Size</th>
+                    <th className="py-2.5 px-4">Route Stages</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-100">
+                  {filterRows(data.products).map(p => (
+                    <tr key={p.product_id} className="hover:bg-zinc-50">
+                      <td className="py-2.5 px-4 font-mono font-semibold">{p.product_id}</td>
+                      <td className="py-2.5 px-4">{p.product_name}</td>
+                      <td className="py-2.5 px-4">{p.product_family}</td>
+                      <td className="py-2.5 px-4">{p.standard_lot_size} {p.unit}</td>
+                      <td className="py-2.5 px-4 font-mono text-[11px] text-zinc-600">{p.route_stages}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+
+            {tab === "orders" && (
+              <table className="w-full text-left text-xs">
+                <thead className="bg-zinc-50 text-zinc-600 border-b border-zinc-200 sticky top-0">
+                  <tr>
+                    <th className="py-2.5 px-4">Order ID</th>
+                    <th className="py-2.5 px-4">Product</th>
+                    <th className="py-2.5 px-4">Qty</th>
+                    <th className="py-2.5 px-4">Priority</th>
+                    <th className="py-2.5 px-4">Release → Due (day)</th>
+                    <th className="py-2.5 px-4">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-100">
+                  {filterRows(data.orders).map(o => (
+                    <tr key={o.order_id} className="hover:bg-zinc-50">
+                      <td className="py-2.5 px-4 font-mono font-semibold">{o.order_id}</td>
+                      <td className="py-2.5 px-4 font-mono">{o.product_id}</td>
+                      <td className="py-2.5 px-4">{o.quantity}</td>
+                      <td className="py-2.5 px-4">{o.priority}</td>
+                      <td className="py-2.5 px-4 font-mono">Day {o.release_day} → Day {o.due_day}</td>
+                      <td className="py-2.5 px-4">{o.status}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+
+            {tab === "disruptions" && (
+              <table className="w-full text-left text-xs">
+                <thead className="bg-zinc-50 text-zinc-600 border-b border-zinc-200 sticky top-0">
+                  <tr>
+                    <th className="py-2.5 px-4">ID</th>
+                    <th className="py-2.5 px-4">Scenario</th>
+                    <th className="py-2.5 px-4">Severity</th>
+                    <th className="py-2.5 px-4">Description</th>
+                    <th className="py-2.5 px-4 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-100">
+                  {filterRows(data.disruptions).slice(0, 50).map(d => (
+                    <tr key={d.disruption_id} className="hover:bg-zinc-50">
+                      <td className="py-2.5 px-4 font-mono font-semibold">{d.disruption_id}</td>
+                      <td className="py-2.5 px-4">{d.scenario}</td>
+                      <td className="py-2.5 px-4">{d.severity}</td>
+                      <td className="py-2.5 px-4 text-zinc-600 max-w-md truncate">{d.description}</td>
+                      <td className="py-2.5 px-4 text-right">
+                        <PressButton variant="outline" className="px-3 py-1 text-xs" onClick={() => onSimulateDisruption(d.disruption_id)}>
+                          Plan This
+                        </PressButton>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      );
+    };
+
+    // --- 5C. Detailed Agent Execution Logs Page ---
+    const LogsPage = ({ runs, activeRunId }) => {
+      const [logs, setLogs] = useState([]);
+      const [loading, setLoading] = useState(true);
+      const [caseFilter, setCaseFilter] = useState(activeRunId || "");
+      const [stageFilter, setStageFilter] = useState("");
+      const [search, setSearch] = useState("");
+      const [expandedIds, setExpandedIds] = useState({});
+
+      const fetchLogs = async () => {
+        setLoading(true);
+        try {
+          const params = new URLSearchParams({ limit: "250" });
+          if (caseFilter) params.set("case_id", caseFilter);
+          if (stageFilter) params.set("stage", stageFilter);
+          const res = await fetch(`/api/logs?${params.toString()}`).then(r => r.json());
+          setLogs(res.logs || []);
+        } finally {
+          setLoading(false);
+        }
+      };
+
+      useEffect(() => {
+        fetchLogs();
+      }, [caseFilter, stageFilter]);
+
+      const toggleExpand = (id) => {
+        setExpandedIds(prev => ({ ...prev, [id]: !prev[id] }));
+      };
+
+      const stageBadgeColor = {
+        user_input_received: "bg-blue-50 text-blue-800 border-blue-200",
+        llm_reasoning: "bg-purple-50 text-purple-800 border-purple-200",
+        tool_execution: "bg-cyan-50 text-cyan-800 border-cyan-200",
+        impact_assessment: "bg-indigo-50 text-indigo-800 border-indigo-200",
+        aps_proposal: "bg-indigo-50 text-indigo-800 border-indigo-200",
+        run_aps: "bg-amber-50 text-amber-800 border-amber-200",
+        validate_schedule: "bg-emerald-50 text-emerald-800 border-emerald-200",
+        human_approval: "bg-amber-50 text-amber-800 border-amber-200",
+        handle_approval_decision: "bg-emerald-50 text-emerald-800 border-emerald-200",
+        finalize_decision: "bg-zinc-900 text-white border-zinc-900",
+        workflow_error: "bg-rose-50 text-rose-800 border-rose-200",
+      };
+
+      const q = search.trim().toLowerCase();
+      const filteredLogs = !q ? logs : logs.filter(l => JSON.stringify(l).toLowerCase().includes(q));
+
+      return (
+        <div className="space-y-4">
+          <div className="easyui-card p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-zinc-900">Detailed Agent Execution Logs</h2>
+                <p className="text-xs text-zinc-500">
+                  Complete trace of user inputs, prompts sent to the LLM, raw responses received, tool calls, planning proposals, APS runs, and approvals
+                </p>
+              </div>
+              <PressButton variant="outline" className="text-xs px-3 py-1.5" onClick={fetchLogs} loading={loading}>
+                Refresh Logs
+              </PressButton>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <select
+                value={caseFilter}
+                onChange={(e) => setCaseFilter(e.target.value)}
+                className="px-3 py-1.5 rounded-xl border border-zinc-200 bg-white text-xs text-zinc-800"
+              >
+                <option value="">All Workflow Threads</option>
+                {runs.map(r => (
+                  <option key={r.investigation_id} value={r.investigation_id}>
+                    {r.investigation_id} ({r.disruption_id})
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={stageFilter}
+                onChange={(e) => setStageFilter(e.target.value)}
+                className="px-3 py-1.5 rounded-xl border border-zinc-200 bg-white text-xs text-zinc-800"
+              >
+                <option value="">All Stages</option>
+                <option value="user_input_received">User Input Received</option>
+                <option value="llm_reasoning">LLM Prompt & Response</option>
+                <option value="tool_execution">Tool Execution</option>
+                <option value="impact_assessment">Impact Assessment</option>
+                <option value="aps_proposal">APS Proposal</option>
+                <option value="run_aps">Run APS</option>
+                <option value="validate_schedule">Validate Schedule</option>
+                <option value="human_approval">Human Approval</option>
+                <option value="handle_approval_decision">Approval Decision</option>
+                <option value="finalize_decision">Finalize Decision</option>
+              </select>
+
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search prompts, tools, outputs..."
+                className="flex-1 min-w-[200px] px-3 py-1.5 rounded-xl border border-zinc-200 text-xs bg-white"
+              />
+            </div>
+          </div>
+
+          {loading ? (
+            <div className="easyui-card p-10 text-center text-xs text-zinc-500">Loading execution logs...</div>
+          ) : filteredLogs.length === 0 ? (
+            <div className="easyui-card p-10 text-center text-xs text-zinc-500">
+              No logs found. Run a disruption plan in the Assistant tab to generate detailed logs.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {filteredLogs.map((log) => {
+                const d = log.details || {};
+                const badge = stageBadgeColor[log.stage] || "bg-zinc-100 text-zinc-700 border-zinc-200";
+                const isExpanded = !!expandedIds[log.log_id];
+
+                return (
+                  <div key={log.log_id} className="easyui-card p-4 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className={`px-2.5 py-0.5 rounded-md border font-mono text-[11px] font-semibold ${badge}`}>
+                          {log.stage}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-zinc-100 text-zinc-700 font-mono text-[11px]">
+                          {log.status}
+                        </span>
+                        <span className="font-mono text-xs font-semibold text-zinc-800">{log.case_id}</span>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span className="font-mono text-[11px] text-zinc-400">{log.timestamp?.replace("T", " ").slice(0, 19)}</span>
+                        <button
+                          onClick={() => toggleExpand(log.log_id)}
+                          className="text-xs font-medium text-zinc-600 hover:text-zinc-900 underline"
+                        >
+                          {isExpanded ? "Hide Raw JSON" : "Raw JSON"}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Stage-specific rich readable view */}
+                    {log.stage === "user_input_received" && (
+                      <div className="text-xs text-zinc-700 bg-zinc-50 rounded-xl p-3 border border-zinc-200 space-y-1">
+                        <div><strong>Input Received:</strong> {d.raw_prompt || d.explicit_disruption_id}</div>
+                        {d.resolution && <div><strong>Resolved To:</strong> {d.resolution.match_reason}</div>}
+                      </div>
+                    )}
+
+                    {log.stage === "llm_reasoning" && (
+                      <div className="space-y-2 text-xs">
+                        <div className="p-2.5 rounded-xl bg-zinc-50 border border-zinc-200 text-zinc-800">
+                          <strong>Iteration {d.iteration} Thought:</strong> {d.thought}
+                          {d.recommended_rule && <span className="ml-2 font-mono text-indigo-700">· Rule: {d.recommended_rule}</span>}
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                          <div>
+                            <div className="text-[11px] font-semibold text-zinc-500 mb-1">Prompt Sent ({d.llm_mode})</div>
+                            <pre className="p-2.5 rounded-xl bg-zinc-900 text-zinc-100 font-mono text-[11px] whitespace-pre-wrap max-h-48 overflow-y-auto">
+                              {d.prompt_sent || "(No prompt recorded)"}
+                            </pre>
+                          </div>
+                          <div>
+                            <div className="text-[11px] font-semibold text-zinc-500 mb-1">Response Received</div>
+                            <pre className="p-2.5 rounded-xl bg-zinc-50 border border-zinc-200 text-zinc-800 font-mono text-[11px] whitespace-pre-wrap max-h-48 overflow-y-auto">
+                              {d.raw_response || JSON.stringify(d.planned_tool_calls, null, 2)}
+                            </pre>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {log.stage === "tool_execution" && (
+                      <div className="text-xs bg-zinc-50 rounded-xl p-3 border border-zinc-200 space-y-1.5">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono font-semibold text-zinc-900">{d.tool_name}</span>
+                          <span className="font-mono text-zinc-500">args={JSON.stringify(d.arguments)}</span>
+                        </div>
+                        <pre className="p-2 rounded-lg bg-white border border-zinc-200 font-mono text-[11px] text-zinc-700 whitespace-pre-wrap max-h-36 overflow-y-auto">
+                          {d.error ? `ERROR: ${d.error}` : JSON.stringify(d.output, null, 2)}
+                        </pre>
+                      </div>
+                    )}
+
+                    {isExpanded && (
+                      <pre className="p-3 rounded-xl bg-zinc-900 text-zinc-100 font-mono text-[11px] whitespace-pre-wrap max-h-64 overflow-y-auto">
+                        {JSON.stringify(d, null, 2)}
+                      </pre>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      );
+    };
+
     // --- Main App ---
     function App() {
+      const [page, setPage] = useState("assistant"); // assistant | history | data
       const [promptText, setPromptText] = useState("");
       const [statusInfo, setStatusInfo] = useState(null);
       const [runs, setRuns] = useState([]);
@@ -369,18 +987,26 @@
       const [approver, setApprover] = useState("Planner_Alice");
       const [rejectReason, setRejectReason] = useState("");
       const [showRejectBox, setShowRejectBox] = useState(false);
+      const [schedFilter, setSchedFilter] = useState("ALL"); // ALL | LATE
+
+      // Clarification state (zero assumptions)
+      const [clarification, setClarification] = useState(null);
+      const [clarifyType, setClarifyType] = useState("");
+      const [clarifyMachine, setClarifyMachine] = useState("");
+      const [clarifyMaterial, setClarifyMaterial] = useState("");
+      const [clarifyDays, setClarifyDays] = useState("");
 
       const examples = [
         "Machine M-FAB-01 broke down for 2 days",
-        "Raw material shortage on MAT-001",
-        "Urgent customer demand surge on electrical orders",
+        "Raw material shortage on MAT-001 for 2 days",
+        "Urgent customer demand surge for 2 days",
       ];
 
       const fetchInitial = async () => {
         try {
           const [stRes, runsRes] = await Promise.all([
             fetch("/api/status").then(r => r.json()),
-            fetch("/api/runs?limit=15").then(r => r.json()),
+            fetch("/api/runs?limit=30").then(r => r.json()),
           ]);
           setStatusInfo(stRes);
           setRuns(runsRes.runs || []);
@@ -394,7 +1020,7 @@
       }, []);
 
       const refreshRuns = async () => {
-        const res = await fetch("/api/runs?limit=15").then(r => r.json());
+        const res = await fetch("/api/runs?limit=30").then(r => r.json());
         setRuns(res.runs || []);
       };
 
@@ -404,28 +1030,41 @@
         const res = await fetch(`/api/runs/${invId}`);
         if (res.ok) {
           setActiveRun(await res.json());
+          setPage("assistant");
         }
       };
 
-      const handlePlan = async (customPrompt) => {
-        const text = (typeof customPrompt === "string" ? customPrompt : promptText).trim();
+      const handlePlan = async (customPromptOrId, isExplicitId = false) => {
+        const text = (typeof customPromptOrId === "string" ? customPromptOrId : promptText).trim();
         if (!text) {
           setErrorMsg("Please type what happened on the shop floor first.");
           return;
         }
-        if (typeof customPrompt === "string") setPromptText(customPrompt);
+        if (typeof customPromptOrId === "string") setPromptText(customPromptOrId);
 
         setLoadingPlan(true);
         setErrorMsg(null);
         setShowRejectBox(false);
+        setClarification(null);
+        setPage("assistant");
         try {
+          const body = isExplicitId ? { disruption_id: text } : { prompt: text };
           const res = await fetch("/api/plan", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ prompt: text }),
+            body: JSON.stringify(body),
           });
           const data = await res.json();
           if (!res.ok) throw new Error(data.detail || "Could not process disruption");
+          if (data.needs_clarification) {
+            const cl = data.clarification;
+            setClarification(cl);
+            setClarifyType(cl.detected_type || "");
+            setClarifyMachine(cl.detected_machine_id || "");
+            setClarifyMaterial(cl.detected_material_id || "");
+            setClarifyDays(cl.detected_days ? String(cl.detected_days) : "");
+            return;
+          }
           setActiveRun(data);
           await refreshRuns();
         } catch (err) {
@@ -433,6 +1072,32 @@
         } finally {
           setLoadingPlan(false);
         }
+      };
+
+      const handleClarificationSubmit = () => {
+        if (!clarification) return;
+        const t = clarifyType || clarification.detected_type;
+        if (!t) {
+          setErrorMsg("Please select the disruption type.");
+          return;
+        }
+        if (t === "machine_breakdown" && !clarifyMachine) {
+          setErrorMsg("Please select which machine is affected.");
+          return;
+        }
+        if (t === "material_shortage" && !clarifyMaterial) {
+          setErrorMsg("Please select which material is affected.");
+          return;
+        }
+        if (!clarifyDays || Number(clarifyDays) < 1) {
+          setErrorMsg("Please enter the duration in days.");
+          return;
+        }
+        let composed = "";
+        if (t === "machine_breakdown") composed = `Machine breakdown on ${clarifyMachine} for ${clarifyDays} days`;
+        else if (t === "material_shortage") composed = `Material shortage on ${clarifyMaterial} for ${clarifyDays} days`;
+        else composed = `Customer demand surge for ${clarifyDays} days`;
+        handlePlan(composed);
       };
 
       const handleApprove = async () => {
@@ -489,218 +1154,380 @@
       const resolution = activeRun?.disruption_resolution;
       const kpis = st?.candidate_kpis;
       const valReport = st?.validation_report;
+      const scheduleOps = st?.candidate_schedule || [];
+      const filteredOps = schedFilter === "LATE" ? scheduleOps.filter(o => o.late) : scheduleOps;
+      const pendingCount = runs.filter(r => r.status === "PENDING_APPROVAL").length;
 
       return (
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-8 space-y-6">
-          {/* Clean Top Bar */}
-          <header className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-            <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-xl bg-zinc-900 text-white flex items-center justify-center font-bold text-sm shadow-xs">
-                AI
+        <div className="min-h-screen flex flex-col">
+          {/* 1. Sleek Top Navigation Bar */}
+          <nav className="sticky top-0 z-30 border-b border-zinc-200/90 bg-white/90 backdrop-blur-md">
+            <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-zinc-900 to-zinc-700 text-white flex items-center justify-center font-bold text-sm shadow-sm">
+                  AI
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h1 className="text-sm sm:text-base font-bold tracking-tight text-zinc-900">
+                      Production Scheduling Assistant
+                    </h1>
+                    <span className="hidden md:inline-flex px-2 py-0.5 rounded-md bg-zinc-100 text-zinc-600 font-mono text-[11px] border border-zinc-200">
+                      {statusInfo?.factory?.factory_id || "IN-ELEC-01"} · {statusInfo?.mode || "Offline Mock"}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-zinc-500 hidden sm:block">
+                    Autonomous Disruption Investigation, Knowledge Graph & Human Approval
+                  </p>
+                </div>
               </div>
-              <div>
-                <h1 className="text-lg font-bold tracking-tight text-zinc-900">Production Scheduling Assistant</h1>
-                <p className="text-xs text-zinc-500">
-                  Factory {statusInfo?.factory?.factory_id || "IN-ELEC-01"} · {statusInfo?.mode || "Offline Mock"}
-                </p>
-              </div>
-            </div>
-            {runs.length > 0 && (
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-xs text-zinc-400">Recent:</span>
-                {runs.slice(0, 3).map(r => (
-                  <button
-                    key={r.investigation_id}
-                    onClick={() => loadRun(r.investigation_id)}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-mono border easyui-spring ${
-                      st?.investigation_id === r.investigation_id
-                        ? "bg-zinc-900 text-white border-zinc-900"
-                        : "bg-white text-zinc-700 border-zinc-200 hover:border-zinc-300"
-                    }`}
-                  >
-                    {r.disruption_id}
-                  </button>
-                ))}
-              </div>
-            )}
-          </header>
 
-          {/* Hero Plain-Language Input */}
-          <section className="easyui-card p-6 space-y-4">
-            <div>
-              <h2 className="text-base font-bold text-zinc-900">What disruption happened on the shop floor?</h2>
-              <p className="text-xs text-zinc-500 mt-0.5">
-                Describe the issue in plain language. The agent will identify the disruption, trace connections in the Knowledge Graph, and propose a validated schedule.
-              </p>
-            </div>
-
-            <div className="flex flex-col sm:flex-row gap-2.5">
-              <input
-                type="text"
-                value={promptText}
-                onChange={(e) => setPromptText(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && handlePlan()}
-                placeholder="e.g., Machine M-FAB-01 broke down for 2 days..."
-                className="flex-1 px-4 py-2.5 rounded-xl border border-zinc-300 bg-white text-sm text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-zinc-900/15"
-              />
-              <PressButton onClick={() => handlePlan()} loading={loadingPlan}>
-                Investigate & Plan
-              </PressButton>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs text-zinc-400">Try an example:</span>
-              {examples.map((ex, i) => (
+              {/* Page Switcher */}
+              <div className="flex items-center gap-1 bg-zinc-100 p-1 rounded-xl border border-zinc-200/70">
                 <button
-                  key={i}
-                  onClick={() => handlePlan(ex)}
-                  disabled={loadingPlan}
-                  className="text-xs px-3 py-1 rounded-full bg-zinc-100 hover:bg-zinc-200/80 text-zinc-700 easyui-spring"
+                  onClick={() => setPage("assistant")}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold easyui-spring ${
+                    page === "assistant" ? "bg-white text-zinc-900 shadow-xs" : "text-zinc-600 hover:text-zinc-900"
+                  }`}
                 >
-                  {ex}
+                  Assistant
                 </button>
-              ))}
-            </div>
-
-            {resolution && (
-              <div className="rounded-xl bg-indigo-50/70 border border-indigo-200 px-4 py-2.5 text-xs text-indigo-900 flex items-center justify-between">
-                <span>
-                  <strong>Identified Disruption:</strong> {resolution.match_reason}
-                </span>
-                <span className="font-mono text-[11px] bg-white px-2 py-0.5 rounded border border-indigo-200">
-                  {resolution.disruption_id}
-                </span>
+                <button
+                  onClick={() => setPage("history")}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold easyui-spring flex items-center gap-1.5 ${
+                    page === "history" ? "bg-white text-zinc-900 shadow-xs" : "text-zinc-600 hover:text-zinc-900"
+                  }`}
+                >
+                  History
+                  {pendingCount > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-white text-[10px]">
+                      {pendingCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  onClick={() => setPage("data")}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold easyui-spring ${
+                    page === "data" ? "bg-white text-zinc-900 shadow-xs" : "text-zinc-600 hover:text-zinc-900"
+                  }`}
+                >
+                  Factory Data
+                </button>
+                <button
+                  onClick={() => setPage("logs")}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold easyui-spring ${
+                    page === "logs" ? "bg-white text-zinc-900 shadow-xs" : "text-zinc-600 hover:text-zinc-900"
+                  }`}
+                >
+                  Logs
+                </button>
               </div>
-            )}
-          </section>
-
-          {errorMsg && (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 flex items-center justify-between">
-              <span>{errorMsg}</span>
-              <button onClick={() => setErrorMsg(null)} className="text-xs font-semibold underline">Dismiss</button>
             </div>
-          )}
+          </nav>
 
-          {/* 5-Step Flow Bar */}
-          <SimpleFlowStepper state={st} loading={loadingPlan} />
+          {/* Main Content */}
+          <div className="max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6 flex-1">
+            {page === "history" && <HistoryPage runs={runs} onOpenRun={loadRun} />}
+            {page === "data" && <DataPage onSimulateDisruption={(id) => handlePlan(id, true)} />}
+            {page === "logs" && <LogsPage runs={runs} activeRunId={st?.investigation_id} />}
 
-          {/* Results Area */}
-          {st && (
-            <>
-              {/* Knowledge Graph & Retention Explanation */}
-              <KnowledgeGraphView kg={kg} />
-
-              {/* Proposed Schedule & Human Approval */}
-              <section className="easyui-card p-6 space-y-5">
-                <div className="flex flex-wrap items-center justify-between gap-3">
+            {page === "assistant" && (
+              <>
+                {/* Plain-Language Disruption Input */}
+                <section className="easyui-card p-6 space-y-4">
                   <div>
-                    <div className="flex items-center gap-2.5">
-                      <h2 className="text-base font-bold text-zinc-900">Proposed Schedule</h2>
-                      <StatusPill status={st.status} />
-                    </div>
-                    <p className="text-xs text-zinc-500 mt-1">
-                      Strategy: <strong className="text-zinc-700">{st.aps_proposal?.recommended_rule}</strong>
-                      {" · "}Schedule ID: <span className="font-mono">{st.candidate_schedule_id}</span>
+                    <h2 className="text-base font-bold text-zinc-900">What disruption happened on the shop floor?</h2>
+                    <p className="text-xs text-zinc-500 mt-0.5">
+                      Describe the issue in plain language. The agent will identify the disruption, trace connections in the Knowledge Graph, and propose a validated schedule.
                     </p>
                   </div>
-                </div>
 
-                {kpis && (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-4">
-                      <div className="text-xs text-zinc-500">On-Time Orders</div>
-                      <div className="text-2xl font-bold text-emerald-600 mt-1">{kpis.on_time_orders}</div>
-                    </div>
-                    <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-4">
-                      <div className="text-xs text-zinc-500">Late Orders</div>
-                      <div className={`text-2xl font-bold mt-1 ${kpis.late_orders > 0 ? "text-rose-600" : "text-zinc-800"}`}>
-                        {kpis.late_orders}
-                      </div>
-                    </div>
-                    <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-4">
-                      <div className="text-xs text-zinc-500">Safety Constraint Check</div>
-                      <div className={`text-lg font-bold mt-1.5 ${valReport?.is_valid ? "text-emerald-600" : "text-rose-600"}`}>
-                        {valReport?.is_valid ? "Passed (Feasible)" : "Failed"}
-                      </div>
-                    </div>
+                  <div className="flex flex-col sm:flex-row gap-2.5">
+                    <input
+                      type="text"
+                      value={promptText}
+                      onChange={(e) => setPromptText(e.target.value)}
+                      onKeyDown={(e) => e.key === "Enter" && handlePlan()}
+                      placeholder="e.g., Machine M-FAB-01 broke down for 2 days..."
+                      className="flex-1 px-4 py-2.5 rounded-xl border border-zinc-300 bg-white text-sm text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-zinc-900/15"
+                    />
+                    <PressButton onClick={() => handlePlan()} loading={loadingPlan}>
+                      Investigate & Plan
+                    </PressButton>
                   </div>
-                )}
 
-                {st.status === "PENDING_APPROVAL" && (
-                  <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-4 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="text-sm font-semibold text-amber-950">
-                        Do you want to approve this revised schedule?
-                      </div>
-                      <div className="flex items-center gap-2 text-xs">
-                        <span className="text-zinc-600">Reviewer:</span>
-                        <input
-                          type="text"
-                          value={approver}
-                          onChange={(e) => setApprover(e.target.value)}
-                          className="px-2.5 py-1 rounded-lg border border-zinc-300 bg-white text-xs font-medium w-32"
-                        />
-                      </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs text-zinc-400">Try an example:</span>
+                    {examples.map((ex, i) => (
+                      <button
+                        key={i}
+                        onClick={() => handlePlan(ex)}
+                        disabled={loadingPlan}
+                        className="text-xs px-3 py-1 rounded-full bg-zinc-100 hover:bg-zinc-200/80 text-zinc-700 easyui-spring"
+                      >
+                        {ex}
+                      </button>
+                    ))}
+                  </div>
+
+                  {resolution && (
+                    <div className="rounded-xl bg-indigo-50/70 border border-indigo-200 px-4 py-2.5 text-xs text-indigo-900 flex items-center justify-between">
+                      <span><strong>Identified Disruption:</strong> {resolution.match_reason}</span>
+                      <span className="font-mono text-[11px] bg-white px-2 py-0.5 rounded border border-indigo-200">
+                        {resolution.disruption_id}
+                      </span>
                     </div>
+                  )}
 
-                    <div className="flex flex-wrap items-center gap-2.5">
-                      <PressButton variant="success" onClick={handleApprove} loading={loadingDecision}>
-                        Approve Plan
-                      </PressButton>
-                      <PressButton variant="soft" onClick={() => setShowRejectBox(!showRejectBox)}>
-                        Request Changes
-                      </PressButton>
-                    </div>
+                  {clarification && (
+                    <div className="rounded-xl border border-amber-300 bg-amber-50/80 p-4 space-y-3">
+                      <div>
+                        <div className="text-xs font-bold text-amber-950">More Details Required (No Assumptions Made)</div>
+                        <p className="text-xs text-amber-800 mt-0.5">{clarification.message}</p>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        {(!clarification.detected_type || clarification.missing_fields.includes("disruption_type")) && (
+                          <div>
+                            <label className="block text-[11px] font-semibold text-zinc-700 mb-1">Disruption Type</label>
+                            <select
+                              value={clarifyType}
+                              onChange={(e) => setClarifyType(e.target.value)}
+                              className="w-full px-3 py-1.5 rounded-lg border border-zinc-300 bg-white text-xs"
+                            >
+                              <option value="">-- Select type --</option>
+                              <option value="machine_breakdown">Machine Breakdown</option>
+                              <option value="material_shortage">Material Shortage</option>
+                              <option value="demand_surge">Demand Surge</option>
+                            </select>
+                          </div>
+                        )}
 
-                    {showRejectBox && (
-                      <div className="flex flex-col sm:flex-row gap-2 pt-1">
-                        <input
-                          type="text"
-                          value={rejectReason}
-                          onChange={(e) => setRejectReason(e.target.value)}
-                          placeholder="Tell the agent what to improve (e.g., Minimize setups)..."
-                          className="flex-1 px-3 py-2 rounded-xl border border-zinc-300 bg-white text-sm"
-                        />
-                        <PressButton variant="danger" onClick={handleReject} loading={loadingDecision}>
-                          Reject & Revise
+                        {clarifyType === "machine_breakdown" && !clarification.detected_machine_id && (
+                          <div>
+                            <label className="block text-[11px] font-semibold text-zinc-700 mb-1">Affected Machine</label>
+                            <select
+                              value={clarifyMachine}
+                              onChange={(e) => setClarifyMachine(e.target.value)}
+                              className="w-full px-3 py-1.5 rounded-lg border border-zinc-300 bg-white text-xs"
+                            >
+                              <option value="">-- Select machine --</option>
+                              {(clarification.options?.machines || []).map(m => (
+                                <option key={m.id} value={m.id}>{m.label}</option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+
+                        {clarifyType === "material_shortage" && !clarification.detected_material_id && (
+                          <div>
+                            <label className="block text-[11px] font-semibold text-zinc-700 mb-1">Affected Material</label>
+                            <select
+                              value={clarifyMaterial}
+                              onChange={(e) => setClarifyMaterial(e.target.value)}
+                              className="w-full px-3 py-1.5 rounded-lg border border-zinc-300 bg-white text-xs"
+                            >
+                              <option value="">-- Select material --</option>
+                              {(clarification.options?.materials || []).map(m => (
+                                <option key={m.id} value={m.id}>{m.label}</option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+
+                        {clarification.missing_fields.includes("duration_days") && (
+                          <div>
+                            <label className="block text-[11px] font-semibold text-zinc-700 mb-1">Duration (Days)</label>
+                            <input
+                              type="number"
+                              min="1"
+                              max="10"
+                              value={clarifyDays}
+                              onChange={(e) => setClarifyDays(e.target.value)}
+                              placeholder="Enter days (e.g. 2)"
+                              className="w-full px-3 py-1.5 rounded-lg border border-zinc-300 bg-white text-xs"
+                            />
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 pt-1">
+                        <PressButton onClick={handleClarificationSubmit} loading={loadingPlan}>
+                          Continue with Details
+                        </PressButton>
+                        <PressButton variant="soft" onClick={() => setClarification(null)}>
+                          Cancel
                         </PressButton>
                       </div>
-                    )}
+                    </div>
+                  )}
+                </section>
+
+                {errorMsg && (
+                  <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 flex items-center justify-between">
+                    <span>{errorMsg}</span>
+                    <button onClick={() => setErrorMsg(null)} className="text-xs font-semibold underline">Dismiss</button>
                   </div>
                 )}
-              </section>
 
-              {/* Optional Collapsed Technical Details */}
-              <Accordion
-                title="Technical Details (Tools Used, Scheduled Operations & Audit Log)"
-                subtitle={`${st.tool_history?.length || 0} tool calls · ${st.candidate_schedule?.length || 0} scheduled operations`}
-              >
-                <div className="space-y-4 pt-2 text-xs">
-                  <div>
-                    <div className="font-semibold text-zinc-700 mb-1.5">Tools Executed</div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {(st.tool_history || []).map((t, i) => (
-                        <span key={i} className="px-2.5 py-1 rounded-lg bg-zinc-100 border border-zinc-200 font-mono text-zinc-800">
-                          {t.tool_name}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="font-semibold text-zinc-700 mb-1.5">Workflow Audit Trail</div>
-                    <div className="space-y-1">
-                      {(activeRun?.audit_logs || []).map((l, i) => (
-                        <div key={i} className="flex justify-between py-1 border-b border-zinc-100 text-zinc-600 font-mono">
-                          <span>{l.stage} ({l.status})</span>
-                          <span className="text-zinc-400">{l.timestamp?.slice(0, 19)}</span>
+                {/* Clickable 5-Step Flow Bar */}
+                <SimpleFlowStepper state={st} loading={loadingPlan} />
+
+                {st && (
+                  <>
+                    {/* Full Knowledge Graph with Highlighted Relevant Nodes */}
+                    <KnowledgeGraphView kg={kg} />
+
+                    {/* Proposed Detailed Schedule & Human Approval */}
+                    <section className="easyui-card p-6 space-y-5">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <div className="flex items-center gap-2.5">
+                            <h2 className="text-base font-bold text-zinc-900">Proposed Schedule</h2>
+                            <StatusPill status={st.status} />
+                          </div>
+                          <p className="text-xs text-zinc-500 mt-1">
+                            Strategy: <strong className="text-zinc-700">{st.aps_proposal?.recommended_rule}</strong>
+                            {" · "}Schedule ID: <span className="font-mono">{st.candidate_schedule_id}</span>
+                          </p>
                         </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              </Accordion>
-            </>
-          )}
+                      </div>
+
+                      {kpis && (
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                          <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5">
+                            <div className="text-xs text-zinc-500">On-Time Orders</div>
+                            <div className="text-xl font-bold text-emerald-600 mt-1">{kpis.on_time_orders}</div>
+                          </div>
+                          <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5">
+                            <div className="text-xs text-zinc-500">Late Orders</div>
+                            <div className={`text-xl font-bold mt-1 ${kpis.late_orders > 0 ? "text-rose-600" : "text-zinc-800"}`}>
+                              {kpis.late_orders}
+                            </div>
+                          </div>
+                          <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5">
+                            <div className="text-xs text-zinc-500">Changeover / Util</div>
+                            <div className="text-sm font-bold text-zinc-800 mt-2">
+                              {kpis.changeover_hours}h · {kpis.average_utilization_pct}%
+                            </div>
+                          </div>
+                          <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5">
+                            <div className="text-xs text-zinc-500">Safety Audit</div>
+                            <div className={`text-sm font-bold mt-2 ${valReport?.is_valid ? "text-emerald-600" : "text-rose-600"}`}>
+                              {valReport?.is_valid ? "Passed (0 Errors)" : "Failed"}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {st.status === "PENDING_APPROVAL" && (
+                        <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-4 space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="text-sm font-semibold text-amber-950">
+                              Do you want to approve this revised schedule?
+                            </div>
+                            <div className="flex items-center gap-2 text-xs">
+                              <span className="text-zinc-600">Reviewer:</span>
+                              <input
+                                type="text"
+                                value={approver}
+                                onChange={(e) => setApprover(e.target.value)}
+                                className="px-2.5 py-1 rounded-lg border border-zinc-300 bg-white text-xs font-medium w-32"
+                              />
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2.5">
+                            <PressButton variant="success" onClick={handleApprove} loading={loadingDecision}>
+                              Approve Plan
+                            </PressButton>
+                            <PressButton variant="soft" onClick={() => setShowRejectBox(!showRejectBox)}>
+                              Request Changes
+                            </PressButton>
+                          </div>
+
+                          {showRejectBox && (
+                            <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                              <input
+                                type="text"
+                                value={rejectReason}
+                                onChange={(e) => setRejectReason(e.target.value)}
+                                placeholder="Tell the agent what to improve (e.g., Minimize setups)..."
+                                className="flex-1 px-3 py-2 rounded-xl border border-zinc-300 bg-white text-sm"
+                              />
+                              <PressButton variant="danger" onClick={handleReject} loading={loadingDecision}>
+                                Reject & Revise
+                              </PressButton>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* 4. Detailed Schedule Produced */}
+                      <div className="space-y-2.5 pt-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
+                            Detailed Schedule Produced ({filteredOps.length} operations)
+                          </h3>
+                          <div className="flex gap-1 bg-zinc-100 p-0.5 rounded-lg text-xs">
+                            <button
+                              onClick={() => setSchedFilter("ALL")}
+                              className={`px-2.5 py-1 rounded-md font-medium ${schedFilter === "ALL" ? "bg-white text-zinc-900 shadow-xs" : "text-zinc-500"}`}
+                            >
+                              All ({scheduleOps.length})
+                            </button>
+                            <button
+                              onClick={() => setSchedFilter("LATE")}
+                              className={`px-2.5 py-1 rounded-md font-medium ${schedFilter === "LATE" ? "bg-white text-rose-700 shadow-xs" : "text-zinc-500"}`}
+                            >
+                              Late Only ({scheduleOps.filter(o => o.late).length})
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="overflow-x-auto border border-zinc-200 rounded-xl max-h-[360px]">
+                          <table className="w-full text-left text-xs">
+                            <thead className="bg-zinc-50 text-zinc-600 border-b border-zinc-200 sticky top-0">
+                              <tr>
+                                <th className="py-2.5 px-3">Order</th>
+                                <th className="py-2.5 px-3">Operation</th>
+                                <th className="py-2.5 px-3">Product</th>
+                                <th className="py-2.5 px-3">Stage</th>
+                                <th className="py-2.5 px-3">Machine</th>
+                                <th className="py-2.5 px-3">Start → End (hr)</th>
+                                <th className="py-2.5 px-3">Due (hr)</th>
+                                <th className="py-2.5 px-3">Status</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-zinc-100">
+                              {filteredOps.map((op, i) => (
+                                <tr key={i} className="hover:bg-zinc-50/80">
+                                  <td className="py-2 px-3 font-mono font-semibold text-zinc-900">{op.order_id}</td>
+                                  <td className="py-2 px-3 font-mono text-zinc-600">{op.operation_id}</td>
+                                  <td className="py-2 px-3 text-zinc-700">{op.part_name}</td>
+                                  <td className="py-2 px-3 text-zinc-500">{op.stage}</td>
+                                  <td className="py-2 px-3 font-mono font-semibold text-zinc-800">{op.machine}</td>
+                                  <td className="py-2 px-3 font-mono text-zinc-700">
+                                    {op.start_hour.toFixed(1)} → {op.end_hour.toFixed(1)}
+                                  </td>
+                                  <td className="py-2 px-3 font-mono text-zinc-500">{op.due_hour.toFixed(1)}</td>
+                                  <td className="py-2 px-3">
+                                    {op.late ? (
+                                      <span className="px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 font-medium text-[11px]">Late</span>
+                                    ) : (
+                                      <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium text-[11px]">On Time</span>
+                                    )}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    </section>
+                  </>
+                )}
+              </>
+            )}
+          </div>
         </div>
       );
     }

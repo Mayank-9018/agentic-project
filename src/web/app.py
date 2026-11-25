@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -11,9 +12,11 @@ from pydantic import BaseModel, Field
 
 from src.agent import LLMClient, ProductionSchedulingAgent
 from src.config import get_settings
+from src.data.models import DisruptionEvent
 from src.data.repository import FactoryDataRepository
 from src.kg import get_knowledge_graph
 from src.storage.checkpoints import WorkflowStorageManager
+from src.tools.factory_tools import get_default_repository
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -38,7 +41,11 @@ class RejectRequest(BaseModel):
 
 
 def resolve_disruption_from_text(text: str, repo: FactoryDataRepository) -> Dict[str, Any]:
-    """Map a plain-language disruption description to the closest factory disruption event."""
+    """Resolve a plain-language disruption description strictly without assuming missing details.
+
+    If required parameters (disruption type, target machine/material, or duration) are missing,
+    returns `needs_clarification=True` with `missing_fields` and valid factory options.
+    """
     disruptions = repo.get_disruptions()
     if not disruptions:
         raise ValueError("No disruption events found in factory dataset.")
@@ -46,10 +53,11 @@ def resolve_disruption_from_text(text: str, repo: FactoryDataRepository) -> Dict
     cleaned = text.strip()
     upper = cleaned.upper()
 
-    # 1. Direct disruption ID match
+    # 1. Direct explicit disruption ID match (all details are defined in the dataset)
     for d in disruptions:
         if d.disruption_id.upper() in upper:
             return {
+                "needs_clarification": False,
                 "disruption_id": d.disruption_id,
                 "scenario": d.scenario,
                 "disruption_type": d.disruption_type,
@@ -58,153 +66,300 @@ def resolve_disruption_from_text(text: str, repo: FactoryDataRepository) -> Dict
                 "original_prompt": cleaned,
             }
 
-    # 2. Keyword & entity scoring
     lower = cleaned.lower()
-    tokens = set(re.findall(r"[a-z0-9\-]+", lower))
 
-    is_breakdown = any(k in lower for k in ("break", "broke", "down", "offline", "fault", "fail", "motor", "spindle", "machine"))
-    is_material = any(k in lower for k in ("material", "shortage", "stock", "supply", "copper", "steel", "wire", "inventory", "missing"))
-    is_surge = any(k in lower for k in ("surge", "demand", "urgent", "rush", "spike", "extra", "increase"))
+    # Detect disruption type
+    is_breakdown = any(k in lower for k in ("break", "broke", "down", "offline", "fault", "fail", "breakdown", "machine"))
+    is_material = any(k in lower for k in ("material", "shortage", "stock", "supply", "inventory", "missing"))
+    is_surge = any(k in lower for k in ("surge", "demand", "rush", "spike"))
 
-    best_d = disruptions[0]
-    best_score = -1
+    detected_type: Optional[str] = None
+    if is_breakdown and not is_material:
+        detected_type = "machine_breakdown"
+    elif is_material:
+        detected_type = "material_shortage"
+    elif is_surge:
+        detected_type = "demand_surge"
 
-    for d in disruptions:
-        score = 0
-        if d.affected_machine_id and d.affected_machine_id.lower() in lower:
-            score += 20
-        if d.affected_material_id and d.affected_material_id.lower() in lower:
-            score += 20
+    # Match explicit machine or material by ID or name
+    machines = repo.get_machines()
+    materials = repo.get_materials()
 
-        dtype = d.disruption_type.lower()
-        if is_breakdown and "breakdown" in dtype:
-            score += 10
-        if is_material and "shortage" in dtype:
-            score += 10
-        if is_surge and "surge" in dtype:
-            score += 10
-
-        desc_tokens = set(re.findall(r"[a-z0-9\-]+", d.description.lower()))
-        score += len(tokens & desc_tokens)
-
-        if score > best_score:
-            best_score = score
-            best_d = d
-
-    reason = (
-        f"Identified '{best_d.scenario}' ({best_d.disruption_id}) from your description"
-        if best_score > 0
-        else f"Mapped to baseline disruption '{best_d.scenario}' ({best_d.disruption_id})"
+    mentioned_machine = next(
+        (m for m in machines if m.machine_id.lower() in lower or m.machine_name.lower() in lower),
+        None,
+    )
+    mentioned_material = next(
+        (m for m in materials if m.material_id.lower() in lower or m.material_name.lower() in lower),
+        None,
     )
 
+    if mentioned_machine and not detected_type:
+        detected_type = "machine_breakdown"
+    if mentioned_material and not detected_type:
+        detected_type = "material_shortage"
+
+    # Parse explicit duration (never default!)
+    days_match = re.search(r"(\d+)\s*(?:day|days|d\b)", lower)
+    days: Optional[int] = int(days_match.group(1)) if days_match else None
+
+    # Check what is missing
+    missing_fields: List[str] = []
+    if not detected_type:
+        missing_fields.append("disruption_type")
+    if detected_type == "machine_breakdown" and not mentioned_machine:
+        missing_fields.append("machine_id")
+    if detected_type == "material_shortage" and not mentioned_material:
+        missing_fields.append("material_id")
+    if detected_type in ("machine_breakdown", "material_shortage", "demand_surge") and days is None:
+        missing_fields.append("duration_days")
+
+    if missing_fields:
+        return {
+            "needs_clarification": True,
+            "original_prompt": cleaned,
+            "detected_type": detected_type,
+            "detected_machine_id": mentioned_machine.machine_id if mentioned_machine else None,
+            "detected_material_id": mentioned_material.material_id if mentioned_material else None,
+            "detected_days": days,
+            "missing_fields": missing_fields,
+            "message": "Please provide the missing details below so the agent does not make assumptions.",
+            "options": {
+                "machines": [{"id": m.machine_id, "label": f"{m.machine_id} — {m.machine_name} ({m.production_stage})"} for m in machines],
+                "materials": [{"id": m.material_id, "label": f"{m.material_id} — {m.material_name}"} for m in materials],
+            },
+        }
+
+    # All required information is explicitly present!
+    if detected_type == "machine_breakdown" and mentioned_machine and days is not None:
+        matching_existing = [
+            d for d in disruptions
+            if d.affected_machine_id == mentioned_machine.machine_id
+            and (d.end_day - d.start_day + 1) == days
+        ]
+        if matching_existing:
+            best_d = matching_existing[0]
+            return {
+                "needs_clarification": False,
+                "disruption_id": best_d.disruption_id,
+                "scenario": best_d.scenario,
+                "disruption_type": best_d.disruption_type,
+                "description": best_d.description,
+                "match_reason": f"Matched '{mentioned_machine.machine_id}' ({days}-day breakdown: {best_d.disruption_id}).",
+                "original_prompt": cleaned,
+            }
+
+        custom_id = f"CUSTOM-{mentioned_machine.machine_id}-{days}D"
+        custom_event = DisruptionEvent(
+            disruption_id=custom_id,
+            scenario="machine_breakdown",
+            disruption_type="machine_breakdown",
+            affected_machine_id=mentioned_machine.machine_id,
+            affected_material_id=None,
+            start_day=1,
+            end_day=days,
+            severity="high",
+            description=cleaned,
+        )
+        repo.register_custom_disruption(custom_event)
+        get_default_repository().register_custom_disruption(custom_event)
+
+        kg = get_knowledge_graph()
+        if custom_id not in kg.graph:
+            kg.graph.add_node(
+                custom_id,
+                entity_type="Disruption",
+                label=custom_id,
+                scenario="machine_breakdown",
+                disruption_type="machine_breakdown",
+                severity="high",
+            )
+            if mentioned_machine.machine_id in kg.graph:
+                kg.graph.add_edge(custom_id, mentioned_machine.machine_id, relationship="AFFECTS")
+
+        return {
+            "needs_clarification": False,
+            "disruption_id": custom_id,
+            "scenario": custom_event.scenario,
+            "disruption_type": custom_event.disruption_type,
+            "description": custom_event.description,
+            "match_reason": f"Identified machine {mentioned_machine.machine_id} ({days} day breakdown) -> {custom_id}.",
+            "original_prompt": cleaned,
+        }
+
+    if detected_type == "material_shortage" and mentioned_material and days is not None:
+        matching_existing = [
+            d for d in disruptions
+            if d.affected_material_id == mentioned_material.material_id
+            and (d.end_day - d.start_day + 1) == days
+        ]
+        if matching_existing:
+            best_d = matching_existing[0]
+            return {
+                "needs_clarification": False,
+                "disruption_id": best_d.disruption_id,
+                "scenario": best_d.scenario,
+                "disruption_type": best_d.disruption_type,
+                "description": best_d.description,
+                "match_reason": f"Matched '{mentioned_material.material_id}' ({days}-day shortage: {best_d.disruption_id}).",
+                "original_prompt": cleaned,
+            }
+
+        custom_id = f"CUSTOM-{mentioned_material.material_id}-{days}D"
+        custom_event = DisruptionEvent(
+            disruption_id=custom_id,
+            scenario="material_shortage",
+            disruption_type="material_shortage",
+            affected_machine_id=None,
+            affected_material_id=mentioned_material.material_id,
+            start_day=1,
+            end_day=days,
+            severity="high",
+            description=cleaned,
+        )
+        repo.register_custom_disruption(custom_event)
+        get_default_repository().register_custom_disruption(custom_event)
+
+        kg = get_knowledge_graph()
+        if custom_id not in kg.graph:
+            kg.graph.add_node(
+                custom_id,
+                entity_type="Disruption",
+                label=custom_id,
+                scenario="material_shortage",
+                disruption_type="material_shortage",
+                severity="high",
+            )
+            if mentioned_material.material_id in kg.graph:
+                kg.graph.add_edge(custom_id, mentioned_material.material_id, relationship="AFFECTS")
+
+        return {
+            "needs_clarification": False,
+            "disruption_id": custom_id,
+            "scenario": custom_event.scenario,
+            "disruption_type": custom_event.disruption_type,
+            "description": custom_event.description,
+            "match_reason": f"Identified material {mentioned_material.material_id} ({days} day shortage) -> {custom_id}.",
+            "original_prompt": cleaned,
+        }
+
+    # demand_surge with explicit duration
+    matching_surge = [
+        d for d in disruptions
+        if "surge" in d.disruption_type.lower() and (d.end_day - d.start_day + 1) == days
+    ]
+    best_surge = matching_surge[0] if matching_surge else next((d for d in disruptions if "surge" in d.disruption_type.lower()), disruptions[0])
     return {
-        "disruption_id": best_d.disruption_id,
-        "scenario": best_d.scenario,
-        "disruption_type": best_d.disruption_type,
-        "description": best_d.description,
-        "match_reason": reason,
+        "needs_clarification": False,
+        "disruption_id": best_surge.disruption_id,
+        "scenario": best_surge.scenario,
+        "disruption_type": best_surge.disruption_type,
+        "description": best_surge.description,
+        "match_reason": f"Identified demand surge ({days} day(s): {best_surge.disruption_id}).",
         "original_prompt": cleaned,
     }
 
 
 def build_kg_view(disruption_id: str, state: Dict[str, Any]) -> Dict[str, Any]:
-    """Extract a clean, layered Knowledge Graph view + retention explanation for the UI."""
+    """Extract the full factory Knowledge Graph with relevant disruption nodes highlighted."""
     kg = get_knowledge_graph()
     g = kg.graph
 
+    affected_machines = set(state.get("affected_machines", []))
+    affected_products = set(state.get("affected_products", []))
+    affected_orders = set(state.get("affected_orders", []))
+
+    disr_details = state.get("disruption_details") or {}
+    if disr_details.get("affected_machine"):
+        affected_machines.add(disr_details["affected_machine"])
+    affected_materials = set()
+    if disr_details.get("affected_material"):
+        affected_materials.add(disr_details["affected_material"])
+
     nodes_map: Dict[str, Dict[str, Any]] = {}
-    edges: List[Dict[str, str]] = []
+    edges: List[Dict[str, Any]] = []
     seen_edges = set()
 
-    def add_node(nid: str, label: str, ntype: str, layer: int) -> None:
+    def add_node(nid: str, label: str, ntype: str, layer: int, relevant: bool) -> None:
         if nid not in nodes_map:
             nodes_map[nid] = {
                 "id": nid,
                 "label": label,
                 "type": ntype,
                 "layer": layer,
+                "relevant": relevant,
             }
+        elif relevant:
+            nodes_map[nid]["relevant"] = True
 
-    def add_edge(src: str, tgt: str, rel: str) -> None:
+    def add_edge(src: str, tgt: str, rel: str, relevant: bool) -> None:
         key = (src, tgt, rel)
         if key not in seen_edges and src in nodes_map and tgt in nodes_map:
             seen_edges.add(key)
-            edges.append({"source": src, "target": tgt, "label": rel})
+            edges.append({"source": src, "target": tgt, "label": rel, "relevant": relevant})
 
-    layer_for_type = {
-        "Disruption": 0,
-        "Machine": 1,
-        "Material": 1,
-        "Supplier": 1,
-        "Product": 2,
-        "RoutingOperation": 2,
-        "ProductionOrder": 3,
-    }
-
-    # Add root disruption node
+    # 1. Active Disruption Node (Layer 0)
+    d_label = disruption_id
     if disruption_id in g:
-        d_attrs = g.nodes[disruption_id]
-        add_node(disruption_id, d_attrs.get("label", disruption_id), "Disruption", 0)
+        d_label = g.nodes[disruption_id].get("label", disruption_id)
+    add_node(disruption_id, d_label, "Disruption", 0, True)
 
-        # Hop 1: Disruption -> Machine / Material
-        hop1_ids: List[str] = []
+    # 2. All Machines & Materials from KG (Layer 1)
+    for nid, attrs in g.nodes(data=True):
+        etype = attrs.get("entity_type")
+        if etype == "Machine":
+            is_rel = nid in affected_machines
+            add_node(nid, attrs.get("machine_name") or nid, "Machine", 1, is_rel)
+        elif etype == "Material":
+            is_rel = nid in affected_materials
+            add_node(nid, attrs.get("material_name") or nid, "Material", 1, is_rel)
+        elif etype == "Product":
+            is_rel = nid in affected_products
+            add_node(nid, attrs.get("product_name") or nid, "Product", 2, is_rel)
+        elif etype == "ProductionOrder":
+            is_rel = nid in affected_orders
+            add_node(nid, nid, "ProductionOrder", 3, is_rel)
+
+    # 3. Edges from Disruption -> Affected Resources
+    if disruption_id in g:
         for _, tgt, edata in g.out_edges(disruption_id, data=True):
-            t_attrs = g.nodes[tgt]
-            ttype = t_attrs.get("entity_type", "Resource")
-            add_node(tgt, t_attrs.get("machine_name") or t_attrs.get("material_name") or tgt, ttype, layer_for_type.get(ttype, 1))
-            add_edge(disruption_id, tgt, edata.get("relationship", "AFFECTS"))
-            hop1_ids.append(tgt)
+            if tgt in nodes_map:
+                nodes_map[tgt]["relevant"] = True
+                add_edge(disruption_id, tgt, edata.get("relationship", "AFFECTS"), True)
 
-        # Hop 2: Resource -> Products / Operations (also check incoming/outgoing depending on KG direction)
-        hop2_products: List[str] = []
-        for r_id in hop1_ids:
-            # Outgoing and incoming neighbors to capture Product <-> Operation <-> Machine/Material
-            neighbors = list(g.successors(r_id)) + list(g.predecessors(r_id))
-            for nb in neighbors:
-                if nb == disruption_id:
-                    continue
-                n_attrs = g.nodes[nb]
-                ntype = n_attrs.get("entity_type", "")
-                if ntype == "Product":
-                    add_node(nb, n_attrs.get("product_name") or nb, "Product", 2)
-                    add_edge(r_id, nb, "IMPACTS")
-                    if nb not in hop2_products:
-                        hop2_products.append(nb)
-                elif ntype == "RoutingOperation":
-                    # Find parent product of this operation
-                    for p_nb in list(g.predecessors(nb)) + list(g.successors(nb)):
-                        p_attrs = g.nodes[p_nb]
-                        if p_attrs.get("entity_type") == "Product":
-                            add_node(p_nb, p_attrs.get("product_name") or p_nb, "Product", 2)
-                            add_edge(r_id, p_nb, "USED_IN")
-                            if p_nb not in hop2_products:
-                                hop2_products.append(p_nb)
+    # Ensure state-discovered machines/materials also link from disruption
+    for m in affected_machines | affected_materials:
+        if m in nodes_map:
+            add_edge(disruption_id, m, "AFFECTS", True)
 
-        # Hop 3: Products -> Affected Orders (cap at 6 representative orders so graph stays clean)
-        order_count = 0
-        for p_id in hop2_products:
-            for nb in list(g.predecessors(p_id)) + list(g.successors(p_id)):
-                n_attrs = g.nodes[nb]
-                if n_attrs.get("entity_type") == "ProductionOrder":
-                    if order_count < 6:
-                        add_node(nb, nb, "ProductionOrder", 3)
-                        add_edge(p_id, nb, "DEMANDS")
-                    order_count += 1
+    # 4. Connect Resources (Layer 1) -> Products (Layer 2) via RoutingOperation or BOM
+    for nid, attrs in g.nodes(data=True):
+        etype = attrs.get("entity_type")
+        if etype == "RoutingOperation":
+            # Find connected machines and products
+            connected_machines = [nb for nb in list(g.successors(nid)) + list(g.predecessors(nid)) if g.nodes[nb].get("entity_type") == "Machine"]
+            connected_products = [nb for nb in list(g.successors(nid)) + list(g.predecessors(nid)) if g.nodes[nb].get("entity_type") == "Product"]
+            for m in connected_machines:
+                for p in connected_products:
+                    rel = (m in affected_machines) and (p in affected_products or not affected_products)
+                    if m in affected_machines:
+                        nodes_map[p]["relevant"] = True
+                    add_edge(m, p, "USED_IN", rel)
+        elif etype == "Material":
+            for p in list(g.successors(nid)) + list(g.predecessors(nid)):
+                if g.nodes[p].get("entity_type") == "Product":
+                    rel = nid in affected_materials
+                    if rel:
+                        nodes_map[p]["relevant"] = True
+                    add_edge(nid, p, "BOM_FOR", rel)
 
-    # Fallback if disruption wasn't in KG or had sparse edges: synthesize from state
-    if not nodes_map:
-        add_node(disruption_id, disruption_id, "Disruption", 0)
-        for m in state.get("affected_machines", [])[:3]:
-            add_node(m, m, "Machine", 1)
-            add_edge(disruption_id, m, "AFFECTS")
-        for p in state.get("affected_products", [])[:3]:
-            add_node(p, p, "Product", 2)
-            for m in state.get("affected_machines", [])[:1]:
-                add_edge(m, p, "USED_IN")
-        for o in state.get("affected_orders", [])[:5]:
-            add_node(o, o, "ProductionOrder", 3)
-            for p in state.get("affected_products", [])[:1]:
-                add_edge(p, o, "IMPACTS")
+    # 5. Connect Products (Layer 2) -> ProductionOrders (Layer 3)
+    for o_id, o_attrs in g.nodes(data=True):
+        if o_attrs.get("entity_type") == "ProductionOrder":
+            for p in list(g.successors(o_id)) + list(g.predecessors(o_id)):
+                if g.nodes[p].get("entity_type") == "Product":
+                    rel = (o_id in affected_orders) and nodes_map.get(p, {}).get("relevant", False)
+                    add_edge(p, o_id, "DEMANDS", rel)
 
     kg_tools_used = [
         t.get("tool_name")
@@ -217,19 +372,21 @@ def build_kg_view(disruption_id: str, state: Dict[str, Any]) -> Dict[str, Any]:
         if e.get("source_type") == "knowledge_graph"
     ]
 
+    relevant_count = sum(1 for n in nodes_map.values() if n["relevant"])
+
     return {
         "nodes": list(nodes_map.values()),
         "edges": edges,
         "total_graph_nodes": g.number_of_nodes(),
         "total_graph_edges": g.number_of_edges(),
+        "displayed_nodes": len(nodes_map),
+        "relevant_nodes_count": relevant_count,
         "kg_tools_used": kg_tools_used,
         "kg_findings": kg_evidence,
         "retention_summary": (
             f"The agent queried the NetworkX Knowledge Graph ({g.number_of_nodes()} factory entities, "
-            f"{g.number_of_edges()} links) to trace multi-hop dependencies from {disruption_id}. "
-            f"Those findings ({len(state.get('affected_machines', []))} machines, "
-            f"{len(state.get('affected_products', []))} products, "
-            f"{len(state.get('affected_orders', []))} orders) were saved into SQLite checkpoint "
+            f"{g.number_of_edges()} links) and highlighted {relevant_count} relevant entities out of "
+            f"{len(nodes_map)} core factory nodes. Those findings were saved into SQLite checkpoint "
             f"'{state.get('investigation_id')}' so the APS scheduler and human approval step retain full context."
         ),
     }
@@ -308,6 +465,28 @@ def create_app(
             ]
         }
 
+    @web_app.get("/api/data")
+    def get_all_factory_data() -> Dict[str, Any]:
+        """Return all factory master datasets for the Data explorer page."""
+        settings = get_settings()
+        repo = FactoryDataRepository(settings.resolve_dataset_path())
+        inv_by_mat = {i.material_id: i for i in repo.get_inventory()}
+        return {
+            "machines": [m.model_dump() for m in repo.get_machines()],
+            "materials": [
+                {
+                    **m.model_dump(),
+                    "available_stock": inv_by_mat[m.material_id].available_quantity if m.material_id in inv_by_mat else 0,
+                    "reserved_stock": inv_by_mat[m.material_id].reserved_quantity if m.material_id in inv_by_mat else 0,
+                    "safety_stock": inv_by_mat[m.material_id].safety_stock_quantity if m.material_id in inv_by_mat else 0,
+                }
+                for m in repo.get_materials()
+            ],
+            "products": [p.model_dump() for p in repo.get_products()],
+            "orders": [o.model_dump() for o in repo.get_production_orders()],
+            "disruptions": [d.model_dump() for d in repo.get_disruptions()],
+        }
+
     @web_app.get("/api/runs")
     def list_runs(limit: int = 30) -> Dict[str, Any]:
         storage = _get_storage()
@@ -339,23 +518,59 @@ def create_app(
 
         if req.prompt and req.prompt.strip():
             resolution_info = resolve_disruption_from_text(req.prompt, repo)
+            if resolution_info.get("needs_clarification"):
+                return {
+                    "needs_clarification": True,
+                    "clarification": resolution_info,
+                }
             target_disruption_id = resolution_info["disruption_id"]
         elif not target_disruption_id:
             raise HTTPException(status_code=400, detail="Please enter a disruption description or select a disruption ID.")
 
         agent = _get_agent(max_iterations=req.max_iterations, max_tool_calls=req.max_tool_calls)
+        inv_id = req.thread_id or f"inv-{uuid.uuid4().hex[:8]}"
+
+        agent.storage.log_workflow_stage(
+            case_id=inv_id,
+            stage="user_input_received",
+            status="RECEIVED",
+            details={
+                "raw_prompt": req.prompt,
+                "explicit_disruption_id": req.disruption_id,
+                "resolved_disruption_id": target_disruption_id,
+                "resolution": resolution_info,
+            },
+        )
+
         try:
             state = agent.plan_disruption(
                 disruption_id=target_disruption_id,
-                investigation_id=req.thread_id,
+                investigation_id=inv_id,
                 max_iterations=req.max_iterations,
                 max_tool_calls=req.max_tool_calls,
                 max_revisions=req.max_revisions,
             )
         except Exception as exc:
+            agent.storage.log_workflow_stage(
+                case_id=inv_id,
+                stage="workflow_error",
+                status="ERROR",
+                details={"error": str(exc)},
+            )
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         return _enrich_response(dict(state), agent.storage, agent, resolution_info)
+
+    @web_app.get("/api/logs")
+    def list_logs(
+        case_id: Optional[str] = None,
+        stage: Optional[str] = None,
+        limit: int = 200,
+    ) -> Dict[str, Any]:
+        """Return detailed chronological/reverse-chronological execution logs."""
+        storage = _get_storage()
+        logs = storage.list_recent_audit_logs(case_id=case_id or None, stage=stage or None, limit=limit)
+        return {"logs": logs}
 
     @web_app.get("/api/runs/{investigation_id}")
     def get_run_details(investigation_id: str) -> Dict[str, Any]:

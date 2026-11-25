@@ -297,3 +297,36 @@ class WorkflowStorageManager:
                 }
                 for row in cursor.fetchall()
             ]
+
+    def list_recent_audit_logs(
+        self,
+        case_id: Optional[str] = None,
+        stage: Optional[str] = None,
+        limit: int = 200,
+    ) -> List[Dict[str, Any]]:
+        """Query detailed workflow audit logs across runs, optionally filtered by case_id or stage."""
+        query = "SELECT log_id, case_id, stage, status, details_json, timestamp FROM workflow_audit_logs WHERE 1=1"
+        params: List[Any] = []
+        if case_id:
+            query += " AND case_id = ?"
+            params.append(case_id)
+        if stage:
+            query += " AND stage = ?"
+            params.append(stage)
+        query += " ORDER BY log_id DESC LIMIT ?"
+        params.append(limit)
+
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.cursor()
+            cursor.execute(query, tuple(params))
+            return [
+                {
+                    "log_id": row[0],
+                    "case_id": row[1],
+                    "stage": row[2],
+                    "status": row[3],
+                    "details": json.loads(row[4]),
+                    "timestamp": row[5],
+                }
+                for row in cursor.fetchall()
+            ]
