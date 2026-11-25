@@ -77,6 +77,11 @@ class DisruptionIntakeResult(BaseModel):
     def _coerce_clarif(cls, v: Any) -> bool:
         return bool(v) if v is not None else False
 
+    @field_validator("clarification_question", "reasoning", mode="before")
+    @classmethod
+    def _coerce_str(cls, v: Any) -> str:
+        return v if isinstance(v, str) else ""
+
 
 class LLMClient:
     """Wrapper around Google Gemini API with fallback to deterministic mock mode."""
