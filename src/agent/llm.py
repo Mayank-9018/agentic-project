@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, field_validator
 
@@ -47,6 +48,33 @@ class ToolCallDecision(BaseModel):
     @field_validator("is_investigation_complete", mode="before")
     @classmethod
     def _coerce_bool(cls, v: Any) -> bool:
+        return bool(v) if v is not None else False
+
+
+class DisruptionIntakeResult(BaseModel):
+    """Structured interpretation of a user's plain-language disruption report."""
+    disruption_type: Optional[str] = None  # "machine_breakdown" | "material_shortage" | "demand_surge" | None
+    explicit_disruption_id: Optional[str] = None
+    machine_id: Optional[str] = None
+    material_id: Optional[str] = None
+    product_id: Optional[str] = None
+    duration_days: Optional[int] = None
+    surge_fraction: Optional[float] = None
+    needs_clarification: bool = False
+    missing_fields: List[str] = []
+    clarification_question: str = ""
+    reasoning: str = ""
+    prompt_sent: Optional[str] = None
+    raw_response: Optional[str] = None
+
+    @field_validator("missing_fields", mode="before")
+    @classmethod
+    def _coerce_missing(cls, v: Any) -> List[str]:
+        return v if isinstance(v, list) else []
+
+    @field_validator("needs_clarification", mode="before")
+    @classmethod
+    def _coerce_clarif(cls, v: Any) -> bool:
         return bool(v) if v is not None else False
 
 
@@ -201,28 +229,160 @@ class LLMClient:
             "'thought' (string), 'tool_calls' (list), 'is_investigation_complete' (boolean), "
             "'recommended_rule' (string), 'uncertainties' (list of strings)."
         )
-        try:
-            response = self._client.models.generate_content(
-                model=self.model_id,
-                contents=prompt,
-            )
-            # Parse text response or fallback to mock
-            text = response.text or ""
-            # Simple JSON extraction
-            if "{" in text and "}" in text:
-                json_str = text[text.find("{") : text.rfind("}") + 1]
-                data = json.loads(json_str)
-                data["prompt_sent"] = prompt
-                data["raw_response"] = text
-                data["llm_mode"] = "live_gemini"
-                return ToolCallDecision(**data)
-            fallback_reason = "Response did not contain valid JSON."
-        except Exception as exc:
-            fallback_reason = str(exc)
-            logger.warning("Live Gemini call failed (%s); using deterministic mock fallback.", exc)
+        response = self._client.models.generate_content(
+            model=self.model_id,
+            contents=prompt,
+        )
+        text = response.text or ""
+        if "{" not in text or "}" not in text:
+            raise ValueError(f"Gemini response did not contain valid JSON: {text[:200]}")
 
-        fallback = self._mock_plan_next_step(disruption_id, iteration, evidence, tool_history)
-        fallback.prompt_sent = prompt
-        fallback.raw_response = f"[Fallback to deterministic mock] Reason: {fallback_reason}"
-        fallback.llm_mode = "fallback_mock"
-        return fallback
+        json_str = text[text.find("{") : text.rfind("}") + 1]
+        data = json.loads(json_str)
+        data["prompt_sent"] = prompt
+        data["raw_response"] = text
+        data["llm_mode"] = "live_gemini"
+        return ToolCallDecision(**data)
+
+    def parse_disruption_input(
+        self,
+        user_prompt: str,
+        factory_context: Dict[str, Any],
+    ) -> DisruptionIntakeResult:
+        """Use the LLM to extract disruption parameters and identify any missing details without assuming."""
+        if self.mock_mode:
+            return self._mock_parse_disruption_input(user_prompt, factory_context)
+        return self._live_parse_disruption_input(user_prompt, factory_context)
+
+    def _live_parse_disruption_input(
+        self,
+        user_prompt: str,
+        factory_context: Dict[str, Any],
+    ) -> DisruptionIntakeResult:
+        prompt = (
+            "You are a manufacturing production scheduling assistant analyzing a shop-floor disruption report.\n"
+            f"User message: {json.dumps(user_prompt)}\n\n"
+            f"Factory Master Data:\n"
+            f"- Machines: {json.dumps(factory_context.get('machines', []))}\n"
+            f"- Materials: {json.dumps(factory_context.get('materials', []))}\n"
+            f"- Products: {json.dumps(factory_context.get('products', []))}\n"
+            f"- Known Disruption IDs (sample): {json.dumps(factory_context.get('disruption_ids', [])[:15])}\n\n"
+            "Rules:\n"
+            "1. Identify 'disruption_type' as one of: 'machine_breakdown', 'material_shortage', 'demand_surge', or null if unclear.\n"
+            "   (Note: 'Miniature Circuit Breaker' is a Product, NOT a machine breakdown!)\n"
+            "2. Extract 'explicit_disruption_id', 'machine_id', 'material_id', 'product_id', 'duration_days' (integer), "
+            "'surge_fraction' (float, e.g. 0.25 for 25%) ONLY if explicitly stated or clearly matched to Master Data.\n"
+            "3. NEVER guess or assume missing details! Check what is required:\n"
+            "   - machine_breakdown requires: 'machine_id' and 'duration_days'.\n"
+            "   - material_shortage requires: 'material_id' and 'duration_days'.\n"
+            "   - demand_surge requires: 'duration_days'.\n"
+            "   - If 'explicit_disruption_id' is provided, nothing is missing.\n"
+            "4. If any required field is missing, set 'needs_clarification': true, list missing field names in 'missing_fields', "
+            "and write a clear, helpful 'clarification_question' asking ONLY for the missing info.\n\n"
+            "Return ONLY valid JSON matching keys: disruption_type, explicit_disruption_id, machine_id, material_id, "
+            "product_id, duration_days, surge_fraction, needs_clarification, missing_fields, clarification_question, reasoning."
+        )
+        response = self._client.models.generate_content(
+            model=self.model_id,
+            contents=prompt,
+        )
+        text = response.text or ""
+        if "{" not in text or "}" not in text:
+            raise ValueError(f"Gemini intake response did not contain valid JSON: {text[:200]}")
+
+        json_str = text[text.find("{") : text.rfind("}") + 1]
+        data = json.loads(json_str)
+        data["prompt_sent"] = prompt
+        data["raw_response"] = text
+        return DisruptionIntakeResult(**data)
+
+    def _mock_parse_disruption_input(
+        self,
+        user_prompt: str,
+        factory_context: Dict[str, Any],
+    ) -> DisruptionIntakeResult:
+        """Offline deterministic fallback for parsing disruption input without assumptions."""
+        cleaned = user_prompt.strip()
+        upper = cleaned.upper()
+        lower = cleaned.lower()
+
+        for did in factory_context.get("disruption_ids", []):
+            if did.upper() in upper:
+                return DisruptionIntakeResult(
+                    explicit_disruption_id=did,
+                    needs_clarification=False,
+                    reasoning=f"Matched explicit disruption ID {did}.",
+                )
+
+        machines = factory_context.get("machines", [])
+        materials = factory_context.get("materials", [])
+        products = factory_context.get("products", [])
+
+        mentioned_machine = next(
+            (m["id"] for m in machines if m["id"].lower() in lower or m["name"].lower() in lower),
+            None,
+        )
+        mentioned_material = next(
+            (m["id"] for m in materials if m["id"].lower() in lower or m["name"].lower() in lower),
+            None,
+        )
+        user_words = set(re.findall(r"[a-z0-9]+", lower))
+        mentioned_product = next(
+            (
+                p["id"]
+                for p in products
+                if p["id"].lower() in lower
+                or p["name"].lower() in lower
+                or len(set(re.findall(r"[a-z0-9]+", p["name"].lower())) & user_words) >= 2
+            ),
+            None,
+        )
+
+        # Use word boundaries so 'circuit breaker' doesn't match 'break'
+        is_surge = bool(re.search(r"\b(upsurge|surge|demand|rush|spike)\b", lower))
+        is_material = bool(re.search(r"\b(material|shortage|stock|supply|inventory|missing)\b", lower))
+        is_breakdown = bool(re.search(r"\b(breakdown|broke|broken|down|offline|fault|failed|malfunction)\b", lower))
+
+        dtype: Optional[str] = None
+        if is_surge:
+            dtype = "demand_surge"
+        elif is_material or (mentioned_material and not is_breakdown):
+            dtype = "material_shortage"
+        elif is_breakdown or mentioned_machine:
+            dtype = "machine_breakdown"
+
+        days_match = re.search(r"(\d+)\s*(?:day|days|d\b)", lower)
+        days: Optional[int] = int(days_match.group(1)) if days_match else None
+
+        missing: List[str] = []
+        if not dtype:
+            missing.append("disruption_type")
+        if dtype == "machine_breakdown" and not mentioned_machine:
+            missing.append("machine_id")
+        if dtype == "material_shortage" and not mentioned_material:
+            missing.append("material_id")
+        if dtype in ("machine_breakdown", "material_shortage", "demand_surge") and days is None:
+            missing.append("duration_days")
+
+        if missing:
+            return DisruptionIntakeResult(
+                disruption_type=dtype,
+                machine_id=mentioned_machine,
+                material_id=mentioned_material,
+                product_id=mentioned_product,
+                duration_days=days,
+                needs_clarification=True,
+                missing_fields=missing,
+                clarification_question="Please provide the missing details below so I can investigate without making assumptions.",
+                reasoning=f"Detected type={dtype}, product={mentioned_product}, missing={missing}.",
+            )
+
+        return DisruptionIntakeResult(
+            disruption_type=dtype,
+            machine_id=mentioned_machine,
+            material_id=mentioned_material,
+            product_id=mentioned_product,
+            duration_days=days,
+            needs_clarification=False,
+            reasoning=f"Extracted type={dtype}, machine={mentioned_machine}, material={mentioned_material}, product={mentioned_product}, days={days}.",
+        )

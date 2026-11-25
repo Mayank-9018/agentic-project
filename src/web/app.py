@@ -11,6 +11,8 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from src.agent import LLMClient, ProductionSchedulingAgent
+from src.aps.adapter import DummyAPSAdapter
+from src.aps.models import APSInput
 from src.config import get_settings
 from src.data.models import DisruptionEvent
 from src.data.repository import FactoryDataRepository
@@ -40,102 +42,73 @@ class RejectRequest(BaseModel):
     reason: str = Field(..., min_length=1, description="Mandatory rejection reason")
 
 
-def resolve_disruption_from_text(text: str, repo: FactoryDataRepository) -> Dict[str, Any]:
-    """Resolve a plain-language disruption description strictly without assuming missing details.
-
-    If required parameters (disruption type, target machine/material, or duration) are missing,
-    returns `needs_clarification=True` with `missing_fields` and valid factory options.
-    """
+def resolve_disruption_from_text(
+    text: str,
+    repo: FactoryDataRepository,
+    llm_client: LLMClient,
+) -> Dict[str, Any]:
+    """Use the LLM to interpret a plain-language disruption report without assuming missing details."""
     disruptions = repo.get_disruptions()
     if not disruptions:
         raise ValueError("No disruption events found in factory dataset.")
 
-    cleaned = text.strip()
-    upper = cleaned.upper()
-
-    # 1. Direct explicit disruption ID match (all details are defined in the dataset)
-    for d in disruptions:
-        if d.disruption_id.upper() in upper:
-            return {
-                "needs_clarification": False,
-                "disruption_id": d.disruption_id,
-                "scenario": d.scenario,
-                "disruption_type": d.disruption_type,
-                "description": d.description,
-                "match_reason": f"Matched explicit disruption ID {d.disruption_id}.",
-                "original_prompt": cleaned,
-            }
-
-    lower = cleaned.lower()
-
-    # Detect disruption type
-    is_breakdown = any(k in lower for k in ("break", "broke", "down", "offline", "fault", "fail", "breakdown", "machine"))
-    is_material = any(k in lower for k in ("material", "shortage", "stock", "supply", "inventory", "missing"))
-    is_surge = any(k in lower for k in ("surge", "demand", "rush", "spike"))
-
-    detected_type: Optional[str] = None
-    if is_breakdown and not is_material:
-        detected_type = "machine_breakdown"
-    elif is_material:
-        detected_type = "material_shortage"
-    elif is_surge:
-        detected_type = "demand_surge"
-
-    # Match explicit machine or material by ID or name
     machines = repo.get_machines()
     materials = repo.get_materials()
+    products = repo.get_products()
 
-    mentioned_machine = next(
-        (m for m in machines if m.machine_id.lower() in lower or m.machine_name.lower() in lower),
-        None,
-    )
-    mentioned_material = next(
-        (m for m in materials if m.material_id.lower() in lower or m.material_name.lower() in lower),
-        None,
-    )
+    factory_context = {
+        "machines": [{"id": m.machine_id, "name": m.machine_name, "stage": m.production_stage} for m in machines],
+        "materials": [{"id": m.material_id, "name": m.material_name} for m in materials],
+        "products": [{"id": p.product_id, "name": p.product_name, "family": p.product_family} for p in products],
+        "disruption_ids": [d.disruption_id for d in disruptions],
+    }
 
-    if mentioned_machine and not detected_type:
-        detected_type = "machine_breakdown"
-    if mentioned_material and not detected_type:
-        detected_type = "material_shortage"
+    intake = llm_client.parse_disruption_input(text, factory_context)
 
-    # Parse explicit duration (never default!)
-    days_match = re.search(r"(\d+)\s*(?:day|days|d\b)", lower)
-    days: Optional[int] = int(days_match.group(1)) if days_match else None
+    # 1. Explicit disruption ID matched
+    if intake.explicit_disruption_id:
+        for d in disruptions:
+            if d.disruption_id.upper() == intake.explicit_disruption_id.upper():
+                return {
+                    "needs_clarification": False,
+                    "disruption_id": d.disruption_id,
+                    "scenario": d.scenario,
+                    "disruption_type": d.disruption_type,
+                    "description": d.description,
+                    "match_reason": f"Matched explicit disruption ID {d.disruption_id}.",
+                    "original_prompt": text.strip(),
+                    "intake_prompt": intake.prompt_sent,
+                    "intake_response": intake.raw_response,
+                }
 
-    # Check what is missing
-    missing_fields: List[str] = []
-    if not detected_type:
-        missing_fields.append("disruption_type")
-    if detected_type == "machine_breakdown" and not mentioned_machine:
-        missing_fields.append("machine_id")
-    if detected_type == "material_shortage" and not mentioned_material:
-        missing_fields.append("material_id")
-    if detected_type in ("machine_breakdown", "material_shortage", "demand_surge") and days is None:
-        missing_fields.append("duration_days")
-
-    if missing_fields:
+    # 2. LLM determined details are missing -> ask user instead of assuming
+    if intake.needs_clarification:
         return {
             "needs_clarification": True,
-            "original_prompt": cleaned,
-            "detected_type": detected_type,
-            "detected_machine_id": mentioned_machine.machine_id if mentioned_machine else None,
-            "detected_material_id": mentioned_material.material_id if mentioned_material else None,
-            "detected_days": days,
-            "missing_fields": missing_fields,
-            "message": "Please provide the missing details below so the agent does not make assumptions.",
+            "original_prompt": text.strip(),
+            "detected_type": intake.disruption_type,
+            "detected_machine_id": intake.machine_id,
+            "detected_material_id": intake.material_id,
+            "detected_product_id": intake.product_id,
+            "detected_days": intake.duration_days,
+            "missing_fields": intake.missing_fields,
+            "message": intake.clarification_question or "Please provide the missing details below so I do not make assumptions.",
+            "reasoning": intake.reasoning,
             "options": {
                 "machines": [{"id": m.machine_id, "label": f"{m.machine_id} — {m.machine_name} ({m.production_stage})"} for m in machines],
                 "materials": [{"id": m.material_id, "label": f"{m.material_id} — {m.material_name}"} for m in materials],
+                "products": [{"id": p.product_id, "label": f"{p.product_id} — {p.product_name}"} for p in products],
             },
         }
 
-    # All required information is explicitly present!
-    if detected_type == "machine_breakdown" and mentioned_machine and days is not None:
+    # 3. All required details extracted by LLM -> map to dataset or create runtime DisruptionEvent
+    dtype = intake.disruption_type
+    days = intake.duration_days or 1
+
+    if dtype == "machine_breakdown" and intake.machine_id:
         matching_existing = [
             d for d in disruptions
-            if d.affected_machine_id == mentioned_machine.machine_id
-            and (d.end_day - d.start_day + 1) == days
+            if d.affected_machine_id == intake.machine_id and (d.end_day - d.start_day + 1) == days
         ]
         if matching_existing:
             best_d = matching_existing[0]
@@ -145,53 +118,47 @@ def resolve_disruption_from_text(text: str, repo: FactoryDataRepository) -> Dict
                 "scenario": best_d.scenario,
                 "disruption_type": best_d.disruption_type,
                 "description": best_d.description,
-                "match_reason": f"Matched '{mentioned_machine.machine_id}' ({days}-day breakdown: {best_d.disruption_id}).",
-                "original_prompt": cleaned,
+                "match_reason": f"LLM identified '{intake.machine_id}' ({days}-day breakdown: {best_d.disruption_id}).",
+                "original_prompt": text.strip(),
+                "intake_prompt": intake.prompt_sent,
+                "intake_response": intake.raw_response,
             }
 
-        custom_id = f"CUSTOM-{mentioned_machine.machine_id}-{days}D"
+        custom_id = f"CUSTOM-{intake.machine_id}-{days}D"
         custom_event = DisruptionEvent(
             disruption_id=custom_id,
             scenario="machine_breakdown",
             disruption_type="machine_breakdown",
-            affected_machine_id=mentioned_machine.machine_id,
+            affected_machine_id=intake.machine_id,
             affected_material_id=None,
             start_day=1,
             end_day=days,
             severity="high",
-            description=cleaned,
+            description=text.strip(),
         )
         repo.register_custom_disruption(custom_event)
         get_default_repository().register_custom_disruption(custom_event)
-
         kg = get_knowledge_graph()
         if custom_id not in kg.graph:
-            kg.graph.add_node(
-                custom_id,
-                entity_type="Disruption",
-                label=custom_id,
-                scenario="machine_breakdown",
-                disruption_type="machine_breakdown",
-                severity="high",
-            )
-            if mentioned_machine.machine_id in kg.graph:
-                kg.graph.add_edge(custom_id, mentioned_machine.machine_id, relationship="AFFECTS")
-
+            kg.graph.add_node(custom_id, entity_type="Disruption", label=custom_id, scenario="machine_breakdown", disruption_type="machine_breakdown", severity="high")
+            if intake.machine_id in kg.graph:
+                kg.graph.add_edge(custom_id, intake.machine_id, relationship="AFFECTS")
         return {
             "needs_clarification": False,
             "disruption_id": custom_id,
             "scenario": custom_event.scenario,
             "disruption_type": custom_event.disruption_type,
             "description": custom_event.description,
-            "match_reason": f"Identified machine {mentioned_machine.machine_id} ({days} day breakdown) -> {custom_id}.",
-            "original_prompt": cleaned,
+            "match_reason": f"LLM identified machine {intake.machine_id} ({days}-day breakdown) -> {custom_id}.",
+            "original_prompt": text.strip(),
+            "intake_prompt": intake.prompt_sent,
+            "intake_response": intake.raw_response,
         }
 
-    if detected_type == "material_shortage" and mentioned_material and days is not None:
+    if dtype == "material_shortage" and intake.material_id:
         matching_existing = [
             d for d in disruptions
-            if d.affected_material_id == mentioned_material.material_id
-            and (d.end_day - d.start_day + 1) == days
+            if d.affected_material_id == intake.material_id and (d.end_day - d.start_day + 1) == days
         ]
         if matching_existing:
             best_d = matching_existing[0]
@@ -201,62 +168,60 @@ def resolve_disruption_from_text(text: str, repo: FactoryDataRepository) -> Dict
                 "scenario": best_d.scenario,
                 "disruption_type": best_d.disruption_type,
                 "description": best_d.description,
-                "match_reason": f"Matched '{mentioned_material.material_id}' ({days}-day shortage: {best_d.disruption_id}).",
-                "original_prompt": cleaned,
+                "match_reason": f"LLM identified '{intake.material_id}' ({days}-day shortage: {best_d.disruption_id}).",
+                "original_prompt": text.strip(),
+                "intake_prompt": intake.prompt_sent,
+                "intake_response": intake.raw_response,
             }
 
-        custom_id = f"CUSTOM-{mentioned_material.material_id}-{days}D"
+        custom_id = f"CUSTOM-{intake.material_id}-{days}D"
         custom_event = DisruptionEvent(
             disruption_id=custom_id,
             scenario="material_shortage",
             disruption_type="material_shortage",
             affected_machine_id=None,
-            affected_material_id=mentioned_material.material_id,
+            affected_material_id=intake.material_id,
             start_day=1,
             end_day=days,
             severity="high",
-            description=cleaned,
+            description=text.strip(),
         )
         repo.register_custom_disruption(custom_event)
         get_default_repository().register_custom_disruption(custom_event)
-
         kg = get_knowledge_graph()
         if custom_id not in kg.graph:
-            kg.graph.add_node(
-                custom_id,
-                entity_type="Disruption",
-                label=custom_id,
-                scenario="material_shortage",
-                disruption_type="material_shortage",
-                severity="high",
-            )
-            if mentioned_material.material_id in kg.graph:
-                kg.graph.add_edge(custom_id, mentioned_material.material_id, relationship="AFFECTS")
-
+            kg.graph.add_node(custom_id, entity_type="Disruption", label=custom_id, scenario="material_shortage", disruption_type="material_shortage", severity="high")
+            if intake.material_id in kg.graph:
+                kg.graph.add_edge(custom_id, intake.material_id, relationship="AFFECTS")
         return {
             "needs_clarification": False,
             "disruption_id": custom_id,
             "scenario": custom_event.scenario,
             "disruption_type": custom_event.disruption_type,
             "description": custom_event.description,
-            "match_reason": f"Identified material {mentioned_material.material_id} ({days} day shortage) -> {custom_id}.",
-            "original_prompt": cleaned,
+            "match_reason": f"LLM identified material {intake.material_id} ({days}-day shortage) -> {custom_id}.",
+            "original_prompt": text.strip(),
+            "intake_prompt": intake.prompt_sent,
+            "intake_response": intake.raw_response,
         }
 
-    # demand_surge with explicit duration
+    # demand_surge
     matching_surge = [
         d for d in disruptions
         if "surge" in d.disruption_type.lower() and (d.end_day - d.start_day + 1) == days
     ]
     best_surge = matching_surge[0] if matching_surge else next((d for d in disruptions if "surge" in d.disruption_type.lower()), disruptions[0])
+    prod_note = f" for {intake.product_id}" if intake.product_id else ""
     return {
         "needs_clarification": False,
         "disruption_id": best_surge.disruption_id,
         "scenario": best_surge.scenario,
         "disruption_type": best_surge.disruption_type,
         "description": best_surge.description,
-        "match_reason": f"Identified demand surge ({days} day(s): {best_surge.disruption_id}).",
-        "original_prompt": cleaned,
+        "match_reason": f"LLM identified demand surge{prod_note} ({days} day(s): {best_surge.disruption_id}).",
+        "original_prompt": text.strip(),
+        "intake_prompt": intake.prompt_sent,
+        "intake_response": intake.raw_response,
     }
 
 
@@ -392,6 +357,85 @@ def build_kg_view(disruption_id: str, state: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def build_schedule_narrative(state: Dict[str, Any]) -> Dict[str, Any]:
+    """Generate a plain-language explanation of what changed in the proposed schedule and why."""
+    candidate_ops = state.get("candidate_schedule") or []
+    if not candidate_ops:
+        return {"summary": "", "changes": [], "why": ""}
+
+    proposal = state.get("aps_proposal") or {}
+    rule = proposal.get("recommended_rule", "Forward ASAP")
+    disr_id = state.get("disruption_id", "unknown")
+    disr_details = state.get("disruption_details") or {}
+    kpis = state.get("candidate_kpis") or {}
+
+    # Compare against baseline schedule for the same affected orders using Forward ASAP
+    settings = get_settings()
+    adapter = DummyAPSAdapter(settings.resolve_dataset_path())
+    order_ids = proposal.get("relevant_affected_orders") or state.get("affected_orders") or None
+    baseline_res = adapter.schedule(APSInput(affected_order_ids=order_ids, rule="Forward ASAP"))
+    baseline_by_op = {op.operation_id: op for op in baseline_res.schedule}
+
+    rerouted_ops: List[str] = []
+    shifted_ops: List[str] = []
+    for op in candidate_ops:
+        base = baseline_by_op.get(op["operation_id"])
+        if not base:
+            continue
+        if op["machine"] != base.machine:
+            rerouted_ops.append(f"{op['operation_id']} ({base.machine} → {op['machine']})")
+        elif abs(op["start_hour"] - base.start_hour) > 0.05:
+            delta = op["start_hour"] - base.start_hour
+            direction = f"+{delta:.1f}h later" if delta > 0 else f"{delta:.1f}h earlier"
+            shifted_ops.append(f"{op['operation_id']} ({direction})")
+
+    changes: List[str] = [
+        f"Rescheduled {len(candidate_ops)} operations across {kpis.get('fully_scheduled_orders', 0)} impacted production orders using '{rule}'.",
+    ]
+    if rerouted_ops:
+        sample = ", ".join(rerouted_ops[:4]) + (f" (+{len(rerouted_ops) - 4} more)" if len(rerouted_ops) > 4 else "")
+        changes.append(f"Reassigned {len(rerouted_ops)} operation(s) to different machines: {sample}.")
+    else:
+        changes.append("Kept primary machine assignments intact while re-sequencing operation start times.")
+
+    if shifted_ops:
+        sample_s = ", ".join(shifted_ops[:4]) + (f" (+{len(shifted_ops) - 4} more)" if len(shifted_ops) > 4 else "")
+        changes.append(f"Adjusted timing for {len(shifted_ops)} operation(s) relative to baseline: {sample_s}.")
+
+    late_count = kpis.get("late_orders", 0)
+    on_time_count = kpis.get("on_time_orders", 0)
+    changes.append(
+        f"Resulting delivery outlook: {on_time_count} order(s) on time, {late_count} order(s) delayed, "
+        f"{kpis.get('changeover_hours', 0.0)}h total changeover time."
+    )
+
+    # Plain-language "Why"
+    scenario = disr_details.get("scenario", "disruption")
+    target = disr_details.get("affected_machine") or disr_details.get("affected_material") or "factory orders"
+    rule_why = {
+        "Forward ASAP": "dispatches operations as early as capacity allows to minimize late deliveries",
+        "Minimize Setups": "groups similar product families together to reduce changeover/setup hours",
+        "Backward from Due Date": "prioritizes operations closest to their customer due dates",
+    }.get(rule, "optimizes finite-capacity machine sequencing")
+
+    why_text = (
+        f"Because {disr_id} ({scenario}) impacts {target}, the agent selected '{rule}', which {rule_why}."
+    )
+    if state.get("revision_count", 0) > 0 and state.get("rejection_reason"):
+        why_text += f" This is Revision #{state['revision_count']} created in response to planner feedback: \"{state['rejection_reason']}\"."
+
+    summary = (
+        f"Proposed schedule {state.get('candidate_schedule_id')} re-sequences {len(candidate_ops)} operations "
+        f"under '{rule}' ({on_time_count} on-time, {late_count} late) to mitigate {disr_id}."
+    )
+
+    return {
+        "summary": summary,
+        "changes": changes,
+        "why": why_text,
+    }
+
+
 def create_app(
     db_path: Optional[Path | str] = None,
     mock_mode: Optional[bool] = None,
@@ -505,6 +549,7 @@ def create_app(
             "audit_logs": storage.get_audit_logs(inv_id) if inv_id else [],
             "approval_record": agent.get_approval_details(inv_id) if inv_id else None,
             "knowledge_graph": build_kg_view(disr_id, state) if disr_id else None,
+            "schedule_narrative": build_schedule_narrative(state) if state.get("candidate_schedule") else None,
             "disruption_resolution": resolution_info,
         }
 
@@ -513,11 +558,22 @@ def create_app(
         settings = get_settings()
         repo = FactoryDataRepository(settings.resolve_dataset_path())
 
+        agent = _get_agent(max_iterations=req.max_iterations, max_tool_calls=req.max_tool_calls)
+        inv_id = req.thread_id or f"inv-{uuid.uuid4().hex[:8]}"
         resolution_info: Optional[Dict[str, Any]] = None
         target_disruption_id = req.disruption_id
 
         if req.prompt and req.prompt.strip():
-            resolution_info = resolve_disruption_from_text(req.prompt, repo)
+            try:
+                resolution_info = resolve_disruption_from_text(req.prompt, repo, agent.llm)
+            except Exception as exc:
+                agent.storage.log_workflow_stage(
+                    case_id=inv_id,
+                    stage="workflow_error",
+                    status="LLM_ERROR",
+                    details={"raw_prompt": req.prompt, "error": str(exc)},
+                )
+                raise HTTPException(status_code=502, detail=f"LLM call failed: {exc}") from exc
             if resolution_info.get("needs_clarification"):
                 return {
                     "needs_clarification": True,
@@ -526,9 +582,6 @@ def create_app(
             target_disruption_id = resolution_info["disruption_id"]
         elif not target_disruption_id:
             raise HTTPException(status_code=400, detail="Please enter a disruption description or select a disruption ID.")
-
-        agent = _get_agent(max_iterations=req.max_iterations, max_tool_calls=req.max_tool_calls)
-        inv_id = req.thread_id or f"inv-{uuid.uuid4().hex[:8]}"
 
         agent.storage.log_workflow_stage(
             case_id=inv_id,

@@ -30,6 +30,8 @@ class TestWebGUI(unittest.TestCase):
         self.assertIn("HistoryPage", res_html.text)
         self.assertIn("DataPage", res_html.text)
         self.assertIn("LogsPage", res_html.text)
+        self.assertIn("Disruption Impact: What Will Be Affected", res_html.text)
+        self.assertIn("What Changed & Why", res_html.text)
 
         res_status = self.client.get("/api/status")
         self.assertEqual(res_status.status_code, 200)
@@ -79,6 +81,12 @@ class TestWebGUI(unittest.TestCase):
         self.assertIn("validate_schedule", stages)
         self.assertIn("human_approval", stages)
 
+        # Verify natural-language schedule narrative is generated
+        narrative = data.get("schedule_narrative")
+        self.assertIsNotNone(narrative)
+        self.assertGreater(len(narrative["changes"]), 0)
+        self.assertTrue(len(narrative["why"]) > 10)
+
     def test_custom_machine_prompt_m_tst_01(self):
         """Verify mentioning a machine with no pre-canned CSV disruption creates a custom disruption for that exact machine."""
         res = self.client.post(
@@ -109,6 +117,15 @@ class TestWebGUI(unittest.TestCase):
         self.assertTrue(data2["needs_clarification"])
         self.assertIn("machine_id", data2["clarification"]["missing_fields"])
         self.assertIn("duration_days", data2["clarification"]["missing_fields"])
+
+        res3 = self.client.post("/api/plan", json={"prompt": "Demand Upsurge of Miniature circuit breaker"})
+        self.assertEqual(res3.status_code, 200)
+        data3 = res3.json()
+        self.assertTrue(data3["needs_clarification"])
+        self.assertEqual(data3["clarification"]["detected_type"], "demand_surge")
+        self.assertEqual(data3["clarification"]["detected_product_id"], "PRD-003")
+        self.assertNotIn("machine_id", data3["clarification"]["missing_fields"])
+        self.assertIn("duration_days", data3["clarification"]["missing_fields"])
 
     def test_plan_reject_and_approve_lifecycle_via_api(self):
         # 1. Trigger plan
