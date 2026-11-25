@@ -203,6 +203,39 @@ class WorkflowStorageManager:
                 }
                 for r in rows
             ]
+
+    def list_all_approval_records(self, limit: int = 50) -> List[Dict[str, Any]]:
+        """List all approval/planning records ordered by most recently updated."""
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT investigation_id, schedule_id, disruption_id, status,
+                       kpis_json, validation_summary_json, approver, comments, reason,
+                       created_at, updated_at
+                FROM approval_records
+                ORDER BY updated_at DESC
+                LIMIT ?
+                """,
+                (limit,),
+            )
+            rows = cursor.fetchall()
+            return [
+                {
+                    "investigation_id": r[0],
+                    "schedule_id": r[1],
+                    "disruption_id": r[2],
+                    "status": r[3],
+                    "kpis": json.loads(r[4]),
+                    "validation_summary": json.loads(r[5]),
+                    "approver": r[6],
+                    "comments": r[7],
+                    "reason": r[8],
+                    "created_at": r[9],
+                    "updated_at": r[10],
+                }
+                for r in rows
+            ]
             conn.commit()
 
     def save_historical_case(self, record: HistoricalCaseRecord) -> None:

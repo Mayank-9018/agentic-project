@@ -1294,5 +1294,17 @@ def reject(
         ))
 
 
+@app.command(name="ui")
+def launch_ui(
+    host: str = typer.Option("127.0.0.1", "--host", help="Bind host for the web GUI server"),
+    port: int = typer.Option(8000, "--port", "-p", help="Port for the web GUI server"),
+) -> None:
+    """Launch the EasyUI-styled web dashboard for visualizing agent execution and approvals."""
+    import uvicorn
+
+    rprint(f"\n[bold cyan]Launching Agentic Production Scheduling Web GUI at[/bold cyan] [bold green]http://{host}:{port}[/bold green]\n")
+    uvicorn.run("src.web.app:app", host=host, port=port, reload=False)
+
+
 if __name__ == "__main__":
     app()

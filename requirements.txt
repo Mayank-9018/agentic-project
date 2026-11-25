@@ -19,3 +19,7 @@ chromadb>=0.5.0
 
 # Observability
 langtrace-python-sdk>=3.0.0
+
+# Web GUI
+fastapi>=0.110.0
+uvicorn>=0.27.0
