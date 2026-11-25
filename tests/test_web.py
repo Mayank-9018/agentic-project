@@ -24,8 +24,9 @@ class TestWebGUI(unittest.TestCase):
     def test_index_and_status_endpoints(self):
         res_html = self.client.get("/")
         self.assertEqual(res_html.status_code, 200)
-        self.assertIn("Dynamic Production Scheduling Console", res_html.text)
-        self.assertIn("WorkflowStepper", res_html.text)
+        self.assertIn("Production Scheduling Assistant", res_html.text)
+        self.assertIn("KnowledgeGraphView", res_html.text)
+        self.assertIn("SimpleFlowStepper", res_html.text)
 
         res_status = self.client.get("/api/status")
         self.assertEqual(res_status.status_code, 200)
@@ -36,6 +37,21 @@ class TestWebGUI(unittest.TestCase):
         res_dis = self.client.get("/api/disruptions?limit=5")
         self.assertEqual(res_dis.status_code, 200)
         self.assertEqual(len(res_dis.json()["disruptions"]), 5)
+
+    def test_natural_language_prompt_and_kg_view(self):
+        res = self.client.post(
+            "/api/plan",
+            json={"prompt": "Machine M-FAB-01 broke down for 2 days", "thread_id": "web-nl-1"},
+        )
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertIsNotNone(data["disruption_resolution"])
+        self.assertIn("MAC-", data["disruption_resolution"]["disruption_id"])
+        kg = data["knowledge_graph"]
+        self.assertIsNotNone(kg)
+        self.assertGreater(len(kg["nodes"]), 0)
+        self.assertGreater(len(kg["edges"]), 0)
+        self.assertIn("SQLite checkpoint", kg["retention_summary"])
 
     def test_plan_reject_and_approve_lifecycle_via_api(self):
         # 1. Trigger plan
