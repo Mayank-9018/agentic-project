@@ -2124,8 +2124,482 @@
       );
     };
 
+    // --- EasyUI IntroLoader ---
+    const IntroLoader = ({
+      greetings = ["Agentic", "Production", "Scheduling", "Agent"],
+      onComplete,
+      fullScreen = true,
+      intervalMs = 300,
+      showProgress = true,
+      allowSkip = true,
+      speedMultiplier = 1,
+      className,
+      ...props
+    }) => {
+      const normalizedGreetings = greetings.map((g) => (typeof g === "string" ? { text: g } : g));
+      const [greetingIndex, setGreetingIndex] = useState(0);
+      const [stage, setStage] = useState("greeting");
+      const [cycleKey, setCycleKey] = useState(0);
+      const reducedMotion = useReducedMotion();
+      const containerRef = useRef(null);
+
+      const adjustedInterval = Math.max(100, Math.round(intervalMs / speedMultiplier));
+
+      const handleFinish = useCallback(() => {
+        setStage("done");
+        onComplete?.();
+      }, [onComplete]);
+
+      useEffect(() => {
+        if (stage !== "greeting") return;
+        if (reducedMotion) {
+          handleFinish();
+          return;
+        }
+        setGreetingIndex(0);
+
+        let finishTimeout = null;
+        const interval = setInterval(() => {
+          setGreetingIndex((prev) => {
+            if (prev < normalizedGreetings.length - 1) {
+              return prev + 1;
+            } else {
+              clearInterval(interval);
+              finishTimeout = setTimeout(() => {
+                handleFinish();
+              }, Math.round(450 / speedMultiplier));
+              return prev;
+            }
+          });
+        }, adjustedInterval);
+
+        return () => {
+          clearInterval(interval);
+          if (finishTimeout) clearTimeout(finishTimeout);
+        };
+      }, [cycleKey, stage, normalizedGreetings.length, adjustedInterval, reducedMotion, handleFinish, speedMultiplier]);
+
+      useEffect(() => {
+        if (!allowSkip || stage === "done") return;
+        const handleKeyDown = (e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            handleFinish();
+          }
+        };
+        window.addEventListener("keydown", handleKeyDown);
+        return () => window.removeEventListener("keydown", handleKeyDown);
+      }, [allowSkip, stage, handleFinish]);
+
+      const replay = () => {
+        setGreetingIndex(0);
+        setStage("greeting");
+        setCycleKey((prev) => prev + 1);
+      };
+
+      const currentGreeting = normalizedGreetings[greetingIndex] || normalizedGreetings[0];
+      const progressPercent = stage === "greeting" ? ((greetingIndex + 1) / normalizedGreetings.length) * 100 : 100;
+
+      return (
+        <AnimatePresence mode="wait">
+          {stage !== "done" ? (
+            <motion.div
+              ref={containerRef}
+              key={`intro-overlay-${cycleKey}`}
+              initial={{ opacity: 1 }}
+              exit={{
+                opacity: 0,
+                scale: reducedMotion ? 1 : 1.02,
+                filter: reducedMotion ? "none" : "blur(12px)",
+              }}
+              transition={{ duration: 0.65, ease: [0.22, 1, 0.36, 1] }}
+              role="dialog"
+              aria-modal={fullScreen}
+              aria-label="Welcome intro screen"
+              className={cx(
+                "flex flex-col items-center justify-center select-none overflow-hidden",
+                fullScreen ? "fixed inset-0 z-[100] bg-[#090909]" : "relative w-full h-80 sm:h-96",
+                className
+              )}
+              {...props}
+            >
+              <div className="absolute inset-0 pointer-events-none flex items-center justify-center overflow-hidden">
+                <div className="h-72 w-72 sm:h-96 sm:w-96 rounded-full bg-white/[0.035] blur-[80px]" />
+              </div>
+
+              <div className="sr-only" aria-live="polite" aria-atomic="true">
+                {currentGreeting.text}
+              </div>
+
+              {allowSkip && (
+                <motion.button
+                  type="button"
+                  initial={{ opacity: 0, y: -6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ delay: 0.1, duration: 0.3 }}
+                  onClick={handleFinish}
+                  className="absolute top-4 right-4 sm:top-6 sm:right-6 z-20 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#181818]/90 hover:bg-[#141414] border border-[#333333] hover:border-[#4A4A4A] text-[11px] font-mono text-[#A1A1A1] hover:text-white transition-all cursor-pointer backdrop-blur-md shadow-sm"
+                  aria-label="Skip welcome sequence"
+                >
+                  <span>Skip</span>
+                  <kbd className="hidden sm:inline-block text-[9px] text-[#6B6B6B] bg-[#222222] px-1 py-0.2 rounded border border-[#1F1F1F]">
+                    ESC
+                  </kbd>
+                  <Ico d={P.x} className="h-3 w-3 sm:hidden" />
+                </motion.button>
+              )}
+
+              <div className="relative z-10 flex flex-col items-center justify-center text-center px-4 max-w-lg mx-auto">
+                <motion.div
+                  key={`greeting-${greetingIndex}`}
+                  initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.94, y: 10, filter: "blur(8px)" }}
+                  animate={reducedMotion ? { opacity: 1 } : { opacity: 1, scale: 1, y: 0, filter: "blur(0px)" }}
+                  exit={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 1.03, y: -10, filter: "blur(8px)" }}
+                  transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                  className="flex items-center justify-center text-center"
+                >
+                  <span className="text-3xl sm:text-4xl md:text-5xl font-medium text-[#FAFAFA] tracking-tight">
+                    {currentGreeting.text}
+                  </span>
+                </motion.div>
+              </div>
+
+              {showProgress && (
+                <div className="absolute bottom-6 sm:bottom-8 inset-x-8 sm:inset-x-1/3 h-[2px] rounded-full bg-white/[0.08] overflow-hidden pointer-events-none">
+                  <motion.div
+                    className="h-full bg-gradient-to-r from-white/40 via-white to-white/70 rounded-full"
+                    animate={{ width: `${progressPercent}%` }}
+                    transition={{ ease: "easeOut", duration: 0.22 }}
+                  />
+                </div>
+              )}
+            </motion.div>
+          ) : (
+            !fullScreen && (
+              <motion.div
+                key="replay-state"
+                initial={{ opacity: 0, scale: 0.95 }}
+                animate={{ opacity: 1, scale: 1 }}
+                transition={motionTransitions.springGentle}
+                className="flex items-center justify-center h-80 sm:h-96 w-full"
+              >
+                <button
+                  type="button"
+                  onClick={replay}
+                  className="inline-flex items-center gap-2 rounded-xl bg-[#0E0E0E] px-4 py-2.5 text-xs font-medium text-white border border-[#1F1F1F] hover:bg-[#262626] hover:border-[#4A4A4A] transition-all cursor-pointer shadow-sm active:scale-95"
+                  aria-label="Replay intro animation"
+                >
+                  <span>Replay Intro</span>
+                </button>
+              </motion.div>
+            )
+          )}
+        </AnimatePresence>
+      );
+    };
+
+    // --- EasyUI ThinkingOrb ---
+    const ORB_STATE_CONFIG = {
+      working: { energy: 0.8, turbulence: 0.2, rotation: 0.35, pulse: 0.7, compression: 1.0, wave: 0.2, drift: 0.12, coreGlow: 0.9 },
+      searching: { energy: 1.15, turbulence: 0.5, rotation: 0.8, pulse: 0.55, compression: 1.02, wave: 0.45, drift: 0.28, coreGlow: 0.75 },
+      solving: { energy: 1.35, turbulence: 0.7, rotation: 0.95, pulse: 0.85, compression: 0.92, wave: 0.65, drift: 0.38, coreGlow: 1.0 },
+      listening: { energy: 0.4, turbulence: 0.08, rotation: 0.12, pulse: 1.2, compression: 1.04, wave: 0.06, drift: 0.03, coreGlow: 0.65 },
+      connecting: { energy: 0.95, turbulence: 0.28, rotation: 1.3, pulse: 0.5, compression: 1.0, wave: 0.3, drift: 0.4, coreGlow: 0.85 },
+      weaving: { energy: 1.1, turbulence: 0.6, rotation: 0.45, pulse: 0.65, compression: 0.88, wave: 0.9, drift: 0.25, coreGlow: 0.8 },
+      composing: { energy: 0.75, turbulence: 0.18, rotation: 0.2, pulse: 0.9, compression: 0.75, wave: 0.35, drift: 0.1, coreGlow: 0.7 },
+      breathing: { energy: 0.25, turbulence: 0.04, rotation: 0.06, pulse: 1.5, compression: 1.1, wave: 0.03, drift: 0.02, coreGlow: 0.5 },
+      shaping: { energy: 0.95, turbulence: 0.42, rotation: 0.5, pulse: 0.7, compression: 0.92, wave: 0.75, drift: 0.25, coreGlow: 0.85 },
+    };
+
+    function createMinimalParticles(count) {
+      return Array.from({ length: count }, (_, i) => {
+        const phi = Math.acos(1 - (2 * (i + 0.5)) / count);
+        const theta = Math.PI * (1 + Math.sqrt(5)) * i;
+        return {
+          theta,
+          phi,
+          radius: 0.75 + Math.random() * 0.25,
+          speed: 0.15 + Math.random() * 0.85,
+          size: 0.4 + Math.random() * 1.1,
+          phase: Math.random() * Math.PI * 2,
+          depth: Math.random(),
+          ring: i % 3,
+        };
+      });
+    }
+
+    function ThinkingOrb({
+      state = "working",
+      size = 64,
+      speed = 1,
+      dark = false,
+      paused = false,
+      className,
+      style,
+      "aria-label": ariaLabel,
+    }) {
+      const canvasRef = useRef(null);
+      const particlesRef = useRef([]);
+      const animationRef = useRef(null);
+      const timeRef = useRef(0);
+      const lastTimeRef = useRef(0);
+      const reducedMotionRef = useRef(false);
+
+      const isDark = dark;
+      const particleCount = size <= 24 ? 45 : size <= 48 ? 90 : size <= 80 ? 160 : 220;
+
+      useEffect(() => {
+        particlesRef.current = createMinimalParticles(particleCount);
+      }, [particleCount]);
+
+      useEffect(() => {
+        if (typeof window === "undefined") return;
+        const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+        const update = () => { reducedMotionRef.current = media.matches; };
+        update();
+        media.addEventListener("change", update);
+        return () => media.removeEventListener("change", update);
+      }, []);
+
+      useEffect(() => {
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return;
+
+        const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = size * pixelRatio;
+        canvas.height = size * pixelRatio;
+        canvas.style.width = `${size}px`;
+        canvas.style.height = `${size}px`;
+        ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+
+        const center = size / 2;
+        const config = ORB_STATE_CONFIG[state] || ORB_STATE_CONFIG.working;
+        const baseRadius = size * 0.36;
+
+        let isIntersecting = true;
+
+        const render = (timestamp) => {
+          const previous = lastTimeRef.current;
+          const delta = previous === 0 ? 16 : Math.min(timestamp - previous, 40);
+          lastTimeRef.current = timestamp;
+          const dt = delta / 1000;
+
+          if (!paused && !reducedMotionRef.current) {
+            timeRef.current += dt * speed;
+          }
+          const time = timeRef.current;
+          ctx.clearRect(0, 0, size, size);
+
+          const halo = ctx.createRadialGradient(center, center, 0, center, center, baseRadius * 1.55);
+          if (isDark) {
+            halo.addColorStop(0, "rgba(255, 255, 255, 0.06)");
+            halo.addColorStop(0.35, "rgba(255, 255, 255, 0.02)");
+            halo.addColorStop(0.7, "rgba(255, 255, 255, 0.005)");
+            halo.addColorStop(1, "rgba(0, 0, 0, 0)");
+          } else {
+            halo.addColorStop(0, "rgba(0, 0, 0, 0.05)");
+            halo.addColorStop(0.4, "rgba(0, 0, 0, 0.015)");
+            halo.addColorStop(0.8, "rgba(0, 0, 0, 0.003)");
+            halo.addColorStop(1, "rgba(255, 255, 255, 0)");
+          }
+          ctx.fillStyle = halo;
+          ctx.fillRect(0, 0, size, size);
+
+          const breathing = 1 + Math.sin(time * config.pulse * 1.35) * 0.045 * config.energy;
+          const rotation = time * config.rotation * 0.65;
+
+          for (const particle of particlesRef.current) {
+            let theta = particle.theta + rotation * (0.65 + particle.depth * 0.45);
+            let phi = particle.phi;
+
+            const waveA = Math.sin(theta * 3 + time * (1.05 + config.energy * 0.8));
+            const waveB = Math.cos(phi * 3 - time * 0.5);
+            const turbulence = waveA * waveB * config.turbulence * 0.06;
+            let r = particle.radius * breathing * config.compression * (1 + turbulence);
+
+            if (state === "searching") {
+              r += Math.sin(time * 1.6 + particle.phase) * 0.03;
+              theta += Math.sin(time * 1.2 + particle.phase) * 0.02;
+            } else if (state === "solving") {
+              const converge = Math.sin(time * 2.8 + particle.phase);
+              r += converge * 0.045;
+              phi += converge * 0.02;
+            } else if (state === "listening") {
+              r += Math.sin(time * 0.75 + particle.phase) * 0.012;
+            } else if (state === "connecting") {
+              theta += particle.radius * time * 0.5;
+              phi += Math.sin(time * 1.1 + particle.phase) * 0.03;
+            } else if (state === "weaving") {
+              theta += Math.sin(phi * 6 + time * 1.4) * 0.05;
+              phi += Math.cos(theta * 4 + time * 1.1) * 0.045;
+            } else if (state === "composing") {
+              r *= 0.96;
+              phi += Math.sin(time * 1.4 + particle.phase) * 0.015;
+            } else if (state === "shaping") {
+              r *= 1 + Math.sin(theta * 2 + time * 0.9) * 0.08;
+            }
+
+            let x = Math.sin(phi) * Math.cos(theta) * r;
+            let y = Math.cos(phi) * r;
+            let z = Math.sin(phi) * Math.sin(theta);
+
+            const flow = Math.sin(theta * 3 + time) * Math.sin(phi * 2 - time * 0.4);
+            x += flow * config.wave * 0.025;
+            y += Math.cos(theta * 2 - time * 0.8) * config.wave * 0.02;
+
+            const perspective = 1 / (1.22 - z * 0.22);
+            const screenX = center + x * baseRadius * perspective;
+            const screenY = center + y * baseRadius * perspective;
+
+            const depth = (z + 1) / 2;
+            const depthBrightness = 0.2 + depth * 0.8;
+            const pSize = particle.size * (0.5 + depth * 0.85) * (size / 64);
+
+            let alpha = depthBrightness * (0.25 + particle.depth * 0.55) * config.energy;
+            if (depth < 0.25) alpha *= 0.5;
+            alpha = Math.min(Math.max(alpha, 0.05), 0.95);
+
+            if (config.energy > 0.8 && pSize > 0.85 && size >= 48) {
+              const trailLen = particle.speed * config.rotation * 2.2;
+              const trailX = screenX - Math.cos(theta) * trailLen;
+              const trailY = screenY - Math.sin(theta) * trailLen;
+              const trail = ctx.createLinearGradient(trailX, trailY, screenX, screenY);
+              if (isDark) {
+                trail.addColorStop(0, "rgba(255, 255, 255, 0)");
+                trail.addColorStop(1, `rgba(255, 255, 255, ${alpha * 0.18})`);
+              } else {
+                trail.addColorStop(0, "rgba(20, 20, 26, 0)");
+                trail.addColorStop(1, `rgba(20, 20, 26, ${alpha * 0.22})`);
+              }
+              ctx.strokeStyle = trail;
+              ctx.lineWidth = Math.max(pSize * 0.5, 0.35);
+              ctx.beginPath();
+              ctx.moveTo(trailX, trailY);
+              ctx.lineTo(screenX, screenY);
+              ctx.stroke();
+            }
+
+            if (size >= 40 && depth > 0.4) {
+              ctx.shadowBlur = pSize * 4.5;
+              ctx.shadowColor = isDark ? `rgba(255, 255, 255, ${alpha * 0.35})` : `rgba(0, 0, 0, ${alpha * 0.2})`;
+            } else {
+              ctx.shadowBlur = 0;
+            }
+
+            ctx.beginPath();
+            ctx.arc(screenX, screenY, Math.max(pSize, 0.35), 0, Math.PI * 2);
+            ctx.fillStyle = isDark ? `rgba(255, 255, 255, ${alpha})` : `rgba(20, 20, 28, ${alpha})`;
+            ctx.fill();
+            ctx.shadowBlur = 0;
+
+            const sparkle = Math.sin(time * (1.5 + particle.speed) + particle.phase * 5);
+            if (sparkle > 0.99 && depth > 0.7 && size >= 48) {
+              const sSize = pSize * 2.0;
+              ctx.strokeStyle = isDark ? `rgba(255, 255, 255, ${alpha * 0.7})` : `rgba(20, 20, 28, ${alpha * 0.75})`;
+              ctx.lineWidth = 0.4;
+              ctx.beginPath();
+              ctx.moveTo(screenX - sSize, screenY);
+              ctx.lineTo(screenX + sSize, screenY);
+              ctx.moveTo(screenX, screenY - sSize);
+              ctx.lineTo(screenX, screenY + sSize);
+              ctx.stroke();
+            }
+          }
+
+          const corePulse = 1 + Math.sin(time * config.pulse * 1.7) * 0.1 * config.coreGlow;
+          const coreRadius = size * 0.046 * corePulse;
+          const coreBloom = ctx.createRadialGradient(center, center, 0, center, center, coreRadius * 4.2);
+
+          if (isDark) {
+            coreBloom.addColorStop(0, "rgba(255, 255, 255, 0.92)");
+            coreBloom.addColorStop(0.18, "rgba(255, 255, 255, 0.55)");
+            coreBloom.addColorStop(0.4, "rgba(240, 240, 248, 0.18)");
+            coreBloom.addColorStop(0.7, "rgba(220, 220, 235, 0.04)");
+            coreBloom.addColorStop(1, "rgba(0, 0, 0, 0)");
+          } else {
+            coreBloom.addColorStop(0, "rgba(18, 18, 24, 0.92)");
+            coreBloom.addColorStop(0.2, "rgba(35, 35, 45, 0.5)");
+            coreBloom.addColorStop(0.45, "rgba(70, 70, 85, 0.16)");
+            coreBloom.addColorStop(0.75, "rgba(100, 100, 120, 0.03)");
+            coreBloom.addColorStop(1, "rgba(255, 255, 255, 0)");
+          }
+
+          ctx.shadowBlur = size * 0.14;
+          ctx.shadowColor = isDark ? "rgba(255, 255, 255, 0.25)" : "rgba(0, 0, 0, 0.15)";
+          ctx.beginPath();
+          ctx.arc(center, center, coreRadius * 4.2, 0, Math.PI * 2);
+          ctx.fillStyle = coreBloom;
+          ctx.fill();
+          ctx.shadowBlur = 0;
+
+          const hotCenter = ctx.createRadialGradient(center, center, 0, center, center, coreRadius * 0.95);
+          if (isDark) {
+            hotCenter.addColorStop(0, "rgba(255, 255, 255, 0.98)");
+            hotCenter.addColorStop(0.45, "rgba(255, 255, 255, 0.45)");
+            hotCenter.addColorStop(1, "rgba(255, 255, 255, 0)");
+          } else {
+            hotCenter.addColorStop(0, "rgba(10, 10, 15, 0.98)");
+            hotCenter.addColorStop(0.45, "rgba(30, 30, 40, 0.45)");
+            hotCenter.addColorStop(1, "rgba(0, 0, 0, 0)");
+          }
+          ctx.beginPath();
+          ctx.arc(center, center, coreRadius * 0.95, 0, Math.PI * 2);
+          ctx.fillStyle = hotCenter;
+          ctx.fill();
+
+          if (!isIntersecting || paused || reducedMotionRef.current) {
+            animationRef.current = null;
+            return;
+          }
+          animationRef.current = requestAnimationFrame(render);
+        };
+
+        let intersectionObserver;
+        if (typeof IntersectionObserver === "function") {
+          intersectionObserver = new IntersectionObserver(
+            ([entry]) => {
+              const visible = entry ? (entry.isIntersecting || entry.intersectionRatio > 0) : true;
+              if (visible !== isIntersecting) {
+                isIntersecting = visible;
+                if (isIntersecting && !paused && !reducedMotionRef.current && animationRef.current === null) {
+                  animationRef.current = requestAnimationFrame(render);
+                } else if (!isIntersecting && animationRef.current !== null) {
+                  cancelAnimationFrame(animationRef.current);
+                  animationRef.current = null;
+                }
+              }
+            },
+            { rootMargin: "100px 0px" }
+          );
+          intersectionObserver.observe(canvas);
+        }
+
+        render(performance.now());
+        return () => {
+          intersectionObserver?.disconnect();
+          if (animationRef.current !== null) cancelAnimationFrame(animationRef.current);
+          animationRef.current = null;
+          lastTimeRef.current = 0;
+        };
+      }, [size, speed, isDark, paused, state, particleCount]);
+
+      return (
+        <span
+          className={className}
+          style={{ display: "inline-flex", position: "relative", width: size, height: size, flexShrink: 0, overflow: "visible", ...style }}
+          role="img"
+          aria-label={ariaLabel ?? `${state} orb`}
+        >
+          <canvas ref={canvasRef} aria-hidden="true" style={{ display: "block", width: size, height: size }} />
+        </span>
+      );
+    }
+
     // --- Main App ---
     function App() {
+      const [showIntro, setShowIntro] = useState(true);
       const [page, setPage] = useState("assistant"); // assistant | history | data
       const [selectedModel, setSelectedModel] = useState("gemini-3.5-flash-lite");
       const [promptText, setPromptText] = useState("");
@@ -2312,6 +2786,12 @@
 
       return (
         <div className="min-h-screen flex flex-col">
+          {showIntro && (
+            <IntroLoader
+              greetings={["Agentic", "Production", "Scheduling", "Agent"]}
+              onComplete={() => setShowIntro(false)}
+            />
+          )}
           {/* 1. Sleek Top Navigation Bar */}
           <nav className="sticky top-0 z-30 border-b border-zinc-200/90 bg-white/90 backdrop-blur-md">
             <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex items-center justify-between gap-4">
@@ -2387,6 +2867,20 @@
                       </button>
                     ))}
                   </div>
+
+                  {loadingPlan && (
+                    <div className="rounded-xl border border-zinc-200 bg-zinc-50/80 px-5 py-4 flex items-center gap-4">
+                      <ThinkingOrb state="solving" size={56} dark={false} aria-label="LLM understanding issue" />
+                      <div>
+                        <div className="text-xs font-semibold text-zinc-900">
+                          Understanding the issue & investigating factory impact...
+                        </div>
+                        <div className="text-[11px] text-zinc-500 mt-0.5">
+                          Querying tools, Knowledge Graph, APS scheduler, and safety validator
+                        </div>
+                      </div>
+                    </div>
+                  )}
 
                   {resolution && (
                     <Alert
