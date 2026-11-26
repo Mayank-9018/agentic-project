@@ -1597,6 +1597,533 @@
       { id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", tags: ["Flagship"], description: "Deep multi-step reasoning", speed: 2, intelligence: 5, icon: <ModelBrandGlyph brand="gemini" /> },
     ];
 
+    // --- EasyUI StatCard / StatGrid ---
+    const animateMotion = _Motion.animate || ((mv, target) => { mv?.set?.(target); return { stop: () => {} }; });
+    const useMotionValue = _Motion.useMotionValue || ((init) => {
+      const [v, setV] = useState(init);
+      return { get: () => v, set: setV };
+    });
+    const useSpring = _Motion.useSpring || ((init) => init);
+    const useTransform = _Motion.useTransform || ((mv, fn) => fn(mv?.get ? mv.get() : 0));
+
+    const CHART_COLORS = ["#10b981", "#f43f5e", "#6366f1", "#f59e0b"];
+    const defaultFormat = (n) => Math.round(n).toLocaleString();
+    const pctText = (n) => `${n.toFixed(1).replace(/\.0$/, "")}%`;
+    const statRing = "ring-1 ring-black/[0.07]";
+    const statMuted = "text-neutral-500";
+
+    function monotonePath(pts) {
+      if (!pts || pts.length === 0) return "";
+      if (pts.length === 1) return `M${pts[0][0].toFixed(2)} ${pts[0][1].toFixed(2)}`;
+      if (pts.length === 2) return `M${pts[0][0].toFixed(2)} ${pts[0][1].toFixed(2)}L${pts[1][0].toFixed(2)} ${pts[1][1].toFixed(2)}`;
+      let d = `M${pts[0][0].toFixed(2)} ${pts[0][1].toFixed(2)}`;
+      for (let i = 0; i < pts.length - 1; i++) {
+        const p0 = pts[Math.max(0, i - 1)];
+        const p1 = pts[i];
+        const p2 = pts[i + 1];
+        const p3 = pts[Math.min(pts.length - 1, i + 2)];
+        const cp1x = p1[0] + (p2[0] - p0[0]) / 6;
+        const cp1y = p1[1] + (p2[1] - p0[1]) / 6;
+        const cp2x = p2[0] - (p3[0] - p1[0]) / 6;
+        const cp2y = p2[1] - (p3[1] - p1[1]) / 6;
+        d += `C${cp1x.toFixed(2)} ${cp1y.toFixed(2)},${cp2x.toFixed(2)} ${cp2y.toFixed(2)},${p2[0].toFixed(2)} ${p2[1].toFixed(2)}`;
+      }
+      return d;
+    }
+
+    function useElementWidth(initial = 220) {
+      const ref = useRef(null);
+      const [width, setWidth] = useState(initial);
+      useEffect(() => {
+        if (!ref.current) return;
+        const update = () => {
+          if (ref.current) setWidth(ref.current.getBoundingClientRect().width || initial);
+        };
+        update();
+        if (typeof ResizeObserver !== "undefined") {
+          const ro = new ResizeObserver(update);
+          ro.observe(ref.current);
+          return () => ro.disconnect();
+        }
+        window.addEventListener("resize", update);
+        return () => window.removeEventListener("resize", update);
+      }, [initial]);
+      return [ref, width];
+    }
+
+    function useDismissOutside(ref, active, onDismiss) {
+      useEffect(() => {
+        if (!active) return;
+        const down = (e) => {
+          if (ref.current && !ref.current.contains(e.target)) onDismiss();
+        };
+        document.addEventListener("pointerdown", down);
+        return () => document.removeEventListener("pointerdown", down);
+      }, [ref, active, onDismiss]);
+    }
+
+    function StatCard({
+      label,
+      value,
+      trend,
+      trendLabels,
+      previous,
+      delta,
+      goodWhen = "up",
+      period = "vs baseline",
+      format = defaultFormat,
+      color = CHART_COLORS[0],
+      animated = true,
+      className = "",
+    }) {
+      const reduce = useReducedMotion();
+      const anim = animated && !reduce;
+      const uid = useId().replace(/:/g, "");
+      const [boxRef, width] = useElementWidth(220);
+      const svgRef = useRef(null);
+      const cardRef = useRef(null);
+      const [active, setActive] = useState(null);
+      useDismissOutside(cardRef, active !== null, useCallback(() => setActive(null), []));
+
+      const n = trend.length;
+      const H = 52, padX = 0, padT = 8, padB = 6;
+      const min = n ? Math.min(...trend) : 0;
+      const span = (n ? Math.max(...trend) : 1) - min || 1;
+      const stepX = n > 1 ? (width - padX * 2) / (n - 1) : 0;
+      const pts = trend.map((v, i) => [padX + i * stepX, padT + (1 - (v - min) / span) * (H - padT - padB)]);
+      const line = monotonePath(pts);
+      const area = n > 1 ? `${line}L${pts[n - 1][0].toFixed(2)} ${H}L${pts[0][0].toFixed(2)} ${H}Z` : "";
+
+      const pct =
+        delta ??
+        (previous !== undefined && previous !== 0
+          ? ((value - previous) / Math.abs(previous)) * 100
+          : n > 1 && trend[0] !== 0
+            ? ((trend[n - 1] - trend[0]) / Math.abs(trend[0])) * 100
+            : 0);
+      const rounded = Math.round(pct * 10) / 10;
+      const good = rounded === 0 ? null : goodWhen === "up" ? rounded > 0 : rounded < 0;
+
+      const fmt = useRef(format);
+      fmt.current = format;
+      const shown = useMotionValue(anim ? 0 : value);
+      const text = useTransform(shown, (v) => fmt.current(v));
+      const mounted = useRef(false);
+      useEffect(() => {
+        const target = active === null ? value : trend[active];
+        const intro = !mounted.current;
+        mounted.current = true;
+        const c = animateMotion(shown, target, { duration: reduce ? 0 : intro ? 0.9 : 0.2, ease: EASE_OUT });
+        return () => c?.stop?.();
+      }, [active, value, trend, shown, reduce]);
+
+      const curX = useSpring(0, { stiffness: 600, damping: 44, mass: 0.5 });
+      const curY = useSpring(0, { stiffness: 600, damping: 44, mass: 0.5 });
+      const seen = useRef(false);
+      useEffect(() => {
+        if (active === null || !pts[active]) {
+          seen.current = false;
+          return;
+        }
+        const [px, py] = pts[active];
+        if (!seen.current) {
+          curX.jump?.(px);
+          curY.jump?.(py);
+          seen.current = true;
+        } else {
+          curX.set?.(px);
+          curY.set?.(py);
+        }
+      }, [active, width, curX, curY]);
+
+      const move = (e) => {
+        if (n < 2 || !svgRef.current) return;
+        const box = svgRef.current.getBoundingClientRect();
+        setActive(clamp(Math.round((e.clientX - box.left - padX) / stepX), 0, n - 1));
+      };
+      const onKey = (e) => {
+        if (e.key === "ArrowRight") setActive((a) => clamp((a ?? n - 2) + 1, 0, n - 1));
+        else if (e.key === "ArrowLeft") setActive((a) => clamp((a ?? n) - 1, 0, n - 1));
+        else if (e.key === "Escape") setActive(null);
+        else return;
+        e.preventDefault();
+      };
+
+      const sub = active === null ? period : (trendLabels?.[active] ?? `Point ${active + 1}`);
+
+      return (
+        <div
+          ref={cardRef}
+          tabIndex={0}
+          role="group"
+          aria-label={`${label}: ${format(value)}, ${rounded > 0 ? "up" : rounded < 0 ? "down" : "unchanged"} ${pctText(Math.abs(rounded))}`}
+          onPointerMove={move}
+          onPointerDown={move}
+          onPointerLeave={(e) => e.pointerType === "mouse" && setActive(null)}
+          onKeyDown={onKey}
+          onBlur={() => setActive(null)}
+          className={`group relative min-w-0 select-none overflow-hidden rounded-2xl bg-white pt-4 text-neutral-700 transition-[box-shadow] duration-200 ${statRing} ${focusRing} hover:ring-black/15 ${className}`}
+          style={{ boxShadow: "0 1px 2px rgba(0,0,0,0.04), 0 18px 36px -28px rgba(0,0,0,0.2)" }}
+        >
+          <div className="flex items-start justify-between gap-3 px-4">
+            <p className={`truncate text-[12.5px] ${statMuted}`}>{label}</p>
+            <span
+              className={cx(
+                "inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] font-medium tabular-nums",
+                good === null && "bg-black/[0.05] text-neutral-500",
+                good === true && "bg-emerald-500/10 text-emerald-600",
+                good === false && "bg-rose-500/10 text-rose-600",
+              )}
+            >
+              {rounded !== 0 && (
+                <svg viewBox="0 0 10 10" className={cx("h-2 w-2", rounded < 0 && "rotate-180")} fill="currentColor" aria-hidden>
+                  <path d="M5 1.5 9 7.5H1Z" />
+                </svg>
+              )}
+              {pctText(Math.abs(rounded))}
+            </span>
+          </div>
+
+          <p className="mt-1.5 px-4 text-[28px] font-semibold leading-none tracking-[-0.035em] tabular-nums text-neutral-900 sm:text-[30px]">
+            <motion.span>{text}</motion.span>
+          </p>
+          <p className={`mt-1.5 truncate px-4 text-[12px] ${statMuted}`}>{sub}</p>
+
+          <div ref={boxRef} className="mt-3" style={{ height: H }}>
+            {n > 1 && (
+              <svg
+                ref={svgRef}
+                width={width}
+                height={H}
+                role="img"
+                aria-label={`${label} trend from ${format(trend[0])} to ${format(trend[n - 1])}`}
+                className="block overflow-visible"
+              >
+                <defs>
+                  <linearGradient id={`${uid}-g`} x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0" stopColor={color} stopOpacity="0.28" />
+                    <stop offset="1" stopColor={color} stopOpacity="0" />
+                  </linearGradient>
+                </defs>
+                <motion.path
+                  d={area}
+                  fill={`url(#${uid}-g)`}
+                  initial={anim ? { opacity: 0 } : false}
+                  animate={{ opacity: 1 }}
+                  transition={{ duration: 0.8, delay: 0.5 }}
+                />
+                <motion.path
+                  d={line}
+                  fill="none"
+                  stroke={color}
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  initial={anim ? { pathLength: 0 } : false}
+                  animate={{ pathLength: 1 }}
+                  transition={{ duration: 1.1, ease: EASE_OUT, delay: 0.15 }}
+                />
+                <g style={{ opacity: active === null ? 1 : 0, transition: "opacity .15s" }}>
+                  {anim && (
+                    <motion.circle
+                      cx={pts[n - 1][0]}
+                      cy={pts[n - 1][1]}
+                      r={3.5}
+                      fill={color}
+                      style={{ transformBox: "fill-box", transformOrigin: "center" }}
+                      animate={{ scale: [1, 2.8], opacity: [0.4, 0] }}
+                      transition={{ repeat: Infinity, duration: 1.8, ease: "easeOut" }}
+                    />
+                  )}
+                  <circle cx={pts[n - 1][0]} cy={pts[n - 1][1]} r={3.5} fill={color} />
+                </g>
+                <motion.g initial={false} animate={{ opacity: active === null ? 0 : 1 }} transition={{ duration: 0.12 }}>
+                  <motion.line y1={0} y2={H} x1={curX} x2={curX} className="stroke-black/15" strokeDasharray="2 3" />
+                  <motion.circle cx={curX} cy={curY} r={4.5} fill={color} className="stroke-white" strokeWidth={2} />
+                </motion.g>
+              </svg>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    function StatGrid({ children, className = "" }) {
+      return (
+        <div
+          className={`grid gap-3 sm:gap-4 ${className}`}
+          style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 200px), 1fr))" }}
+        >
+          {children}
+        </div>
+      );
+    }
+
+    // --- EasyUI Alert / AlertTitle / AlertDescription ---
+    const AlertIcons = {
+      info: (
+        <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="12" cy="12" r="10" /><path d="M12 16v-4" /><path d="M12 8h.01" />
+        </svg>
+      ),
+      success: (
+        <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="12" cy="12" r="10" /><path d="m9 12 2 2 4-4" />
+        </svg>
+      ),
+      warning: (
+        <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" /><path d="M12 9v4" /><path d="M12 17h.01" />
+        </svg>
+      ),
+      danger: (
+        <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="12" cy="12" r="10" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" />
+        </svg>
+      ),
+    };
+
+    const alertTones = {
+      neutral: { box: "border-neutral-200 bg-neutral-50/70", icon: "text-neutral-500", Icon: AlertIcons.info },
+      info: { box: "border-sky-200 bg-sky-50/70", icon: "text-sky-600", Icon: AlertIcons.info },
+      success: { box: "border-emerald-200 bg-emerald-50/70", icon: "text-emerald-600", Icon: AlertIcons.success },
+      warning: { box: "border-amber-200 bg-amber-50/70", icon: "text-amber-600", Icon: AlertIcons.warning },
+      danger: { box: "border-red-200 bg-red-50/70", icon: "text-red-600", Icon: AlertIcons.danger },
+    };
+
+    function Alert({ tone = "neutral", icon, dismissible, onDismiss, action, className = "", children, ...props }) {
+      const [visible, setVisible] = React.useState(true);
+      const t = alertTones[tone] || alertTones.neutral;
+
+      return (
+        <AnimatePresence initial={false} onExitComplete={onDismiss}>
+          {visible && (
+            <motion.div
+              key="alert"
+              initial={false}
+              animate={{ height: "auto", opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              transition={{ duration: 0.25, ease: [0.32, 0.72, 0, 1] }}
+              className="overflow-hidden"
+            >
+              <div
+                role={tone === "danger" || tone === "warning" ? "alert" : "status"}
+                className={cx("flex items-start gap-3 rounded-xl border p-4 text-sm", t.box, className)}
+                {...props}
+              >
+                {icon !== false && (
+                  <span className={cx("mt-0.5 shrink-0", t.icon)}>{icon ?? t.Icon}</span>
+                )}
+                <div className="min-w-0 flex-1">{children}</div>
+                {action && <div className="-my-1 shrink-0">{action}</div>}
+                {dismissible && (
+                  <button
+                    type="button"
+                    aria-label="Dismiss"
+                    onClick={() => setVisible(false)}
+                    className="-mr-1 -mt-1 grid size-7 shrink-0 place-items-center rounded-lg text-neutral-400 outline-none transition hover:bg-black/5 hover:text-neutral-900 focus-visible:ring-2 focus-visible:ring-neutral-400/50 active:scale-95"
+                  >
+                    <Ico d={P.x} className="size-4" />
+                  </button>
+                )}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      );
+    }
+
+    function AlertTitle({ className = "", ...props }) {
+      return <p className={cx("font-medium text-neutral-900", className)} {...props} />;
+    }
+
+    function AlertDescription({ className = "", ...props }) {
+      return <p className={cx("mt-0.5 text-neutral-600", className)} {...props} />;
+    }
+
+    // --- EasyUI PillNavigation ---
+    const motionTransitions = {
+      springGentle: { type: "spring", stiffness: 280, damping: 28, mass: 0.9 },
+      springMorph: { type: "spring", stiffness: 420, damping: 32, mass: 0.8 },
+    };
+
+    const PillNavigation = ({
+      items = [],
+      value,
+      defaultValue,
+      defaultSubValue,
+      onChange,
+      className,
+      ...props
+    }) => {
+      const [innerId, setInnerId] = useState(defaultValue || items[0]?.id);
+      const activeId = value !== undefined ? value : innerId;
+      const [activeSubId, setActiveSubId] = useState(defaultSubValue);
+      const [submenuOpen, setSubmenuOpen] = useState(true);
+      const containerRef = useRef(null);
+      const reducedMotion = useReducedMotion();
+
+      const activeItem = items.find((item) => item.id === activeId) || items[0];
+      const hasSubmenu = Boolean(activeItem?.children && activeItem.children.length > 0);
+
+      const selectMain = (id) => {
+        const item = items.find((i) => i.id === id);
+        if (id === activeId && item?.children) {
+          setSubmenuOpen((prev) => !prev);
+          return;
+        }
+        if (value === undefined) setInnerId(id);
+        setSubmenuOpen(true);
+        const firstChild = item?.children?.[0]?.id;
+        setActiveSubId(firstChild);
+        onChange?.(id, firstChild);
+      };
+
+      const selectSub = (subId) => {
+        setActiveSubId(subId);
+        onChange?.(activeId, subId);
+      };
+
+      const handleKeyDown = (e) => {
+        const currentIndex = items.findIndex((item) => item.id === activeId);
+        if (currentIndex === -1) return;
+
+        if (e.key === "ArrowRight") {
+          e.preventDefault();
+          const nextIndex = (currentIndex + 1) % items.length;
+          selectMain(items[nextIndex].id);
+        } else if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          const prevIndex = (currentIndex - 1 + items.length) % items.length;
+          selectMain(items[prevIndex].id);
+        } else if (e.key === "ArrowDown" && hasSubmenu && activeItem?.children) {
+          e.preventDefault();
+          const currentSubIndex = activeItem.children.findIndex((s) => s.id === activeSubId);
+          const nextSubIndex = (currentSubIndex + 1) % activeItem.children.length;
+          selectSub(activeItem.children[nextSubIndex].id);
+        } else if (e.key === "ArrowUp" && hasSubmenu && activeItem?.children) {
+          e.preventDefault();
+          const currentSubIndex = activeItem.children.findIndex((s) => s.id === activeSubId);
+          const prevSubIndex = (currentSubIndex - 1 + activeItem.children.length) % activeItem.children.length;
+          selectSub(activeItem.children[prevSubIndex].id);
+        } else if (e.key === "Escape") {
+          setSubmenuOpen(false);
+        }
+      };
+
+      return (
+        <motion.div
+          ref={containerRef}
+          layout={!reducedMotion}
+          transition={motionTransitions.springGentle}
+          className={cx("inline-flex flex-col items-center gap-2 select-none", className)}
+          role="navigation"
+          aria-label="Pill navigation with submenu"
+          onKeyDown={handleKeyDown}
+          tabIndex={0}
+          {...props}
+        >
+          <div
+            role="tablist"
+            className="inline-flex items-center rounded-full border border-[#1F1F1F] bg-[#050505] p-1 shadow-inner"
+          >
+            {items.map((item) => {
+              const active = item.id === activeId;
+              const itemHasChildren = Boolean(item.children && item.children.length > 0);
+
+              return (
+                <motion.button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  aria-expanded={active && itemHasChildren ? submenuOpen : undefined}
+                  tabIndex={active ? 0 : -1}
+                  whileTap={reducedMotion ? undefined : { scale: 0.96 }}
+                  onClick={() => selectMain(item.id)}
+                  className={cx(
+                    "relative flex min-h-8 items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-medium transition-colors cursor-pointer outline-none",
+                    active ? "text-[#050505] font-semibold" : "text-[#A1A1A1] hover:text-[#FAFAFA]"
+                  )}
+                >
+                  {active && !reducedMotion && (
+                    <motion.span
+                      layoutId="easyui-pill-main-indicator"
+                      transition={motionTransitions.springMorph}
+                      className="absolute inset-0 rounded-full bg-[#FAFAFA] shadow-[0_2px_8px_rgba(0,0,0,0.35)]"
+                    />
+                  )}
+                  {active && reducedMotion && (
+                    <span className="absolute inset-0 rounded-full bg-[#FAFAFA]" />
+                  )}
+
+                  <span className="relative z-10">{item.label}</span>
+
+                  {itemHasChildren && (
+                    <Ico
+                      d={P.chevron}
+                      className={cx(
+                        "relative z-10 h-3 w-3 transition-transform duration-200",
+                        active ? "text-[#050505]" : "text-[#6B6B6B]",
+                        active && submenuOpen && "rotate-180"
+                      )}
+                      sw={2}
+                    />
+                  )}
+                </motion.button>
+              );
+            })}
+          </div>
+
+          <AnimatePresence mode="wait">
+            {hasSubmenu && submenuOpen && (
+              <motion.div
+                key={activeItem.id}
+                layout={!reducedMotion}
+                initial={reducedMotion ? { opacity: 0 } : { opacity: 0, y: -6, scale: 0.96 }}
+                animate={reducedMotion ? { opacity: 1 } : { opacity: 1, y: 0, scale: 1 }}
+                exit={reducedMotion ? { opacity: 0 } : { opacity: 0, y: -4, scale: 0.96 }}
+                transition={motionTransitions.springGentle}
+                role="menu"
+                aria-label={`${activeItem.label} submenu`}
+                className="inline-flex items-center gap-1 rounded-full border border-[#171717] bg-[#0B0B0B]/90 backdrop-blur-md p-1 shadow-[0_8px_20px_rgba(0,0,0,0.35)]"
+              >
+                {(activeItem.children || []).map((subItem) => {
+                  const isSubActive = subItem.id === activeSubId;
+                  return (
+                    <motion.button
+                      key={subItem.id}
+                      type="button"
+                      role="menuitem"
+                      aria-checked={isSubActive}
+                      whileTap={reducedMotion ? undefined : { scale: 0.95 }}
+                      onClick={() => selectSub(subItem.id)}
+                      className={cx(
+                        "relative flex min-h-7 items-center rounded-full px-3 py-1 text-[11px] font-medium transition-colors cursor-pointer outline-none",
+                        isSubActive ? "text-[#FAFAFA] font-semibold" : "text-[#525252] hover:text-[#D4D4D4]"
+                      )}
+                    >
+                      {isSubActive && !reducedMotion && (
+                        <motion.span
+                          layoutId="easyui-pill-sub-indicator"
+                          transition={motionTransitions.springMorph}
+                          className="absolute inset-0 rounded-full bg-[#2E2E2E] border border-[#404040] shadow-xs"
+                        />
+                      )}
+                      {isSubActive && reducedMotion && (
+                        <span className="absolute inset-0 rounded-full bg-[#2E2E2E] border border-[#404040]" />
+                      )}
+                      <span className="relative z-10">{subItem.label}</span>
+                    </motion.button>
+                  );
+                })}
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </motion.div>
+      );
+    };
+
     // --- Main App ---
     function App() {
       const [page, setPage] = useState("assistant"); // assistant | history | data
@@ -1802,46 +2329,17 @@
                 </div>
               </div>
 
-              {/* Page Switcher */}
-              <div className="flex items-center gap-1 bg-zinc-100 p-1 rounded-xl border border-zinc-200/70">
-                <button
-                  onClick={() => setPage("assistant")}
-                  className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold easyui-spring ${
-                    page === "assistant" ? "bg-white text-zinc-900 shadow-xs" : "text-zinc-600 hover:text-zinc-900"
-                  }`}
-                >
-                  Assistant
-                </button>
-                <button
-                  onClick={() => setPage("history")}
-                  className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold easyui-spring flex items-center gap-1.5 ${
-                    page === "history" ? "bg-white text-zinc-900 shadow-xs" : "text-zinc-600 hover:text-zinc-900"
-                  }`}
-                >
-                  History
-                  {pendingCount > 0 && (
-                    <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-white text-[10px]">
-                      {pendingCount}
-                    </span>
-                  )}
-                </button>
-                <button
-                  onClick={() => setPage("data")}
-                  className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold easyui-spring ${
-                    page === "data" ? "bg-white text-zinc-900 shadow-xs" : "text-zinc-600 hover:text-zinc-900"
-                  }`}
-                >
-                  Factory Data
-                </button>
-                <button
-                  onClick={() => setPage("logs")}
-                  className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold easyui-spring ${
-                    page === "logs" ? "bg-white text-zinc-900 shadow-xs" : "text-zinc-600 hover:text-zinc-900"
-                  }`}
-                >
-                  Logs
-                </button>
-              </div>
+              {/* EasyUI PillNavigation */}
+              <PillNavigation
+                value={page}
+                onChange={(id) => setPage(id)}
+                items={[
+                  { id: "assistant", label: "Assistant" },
+                  { id: "history", label: pendingCount > 0 ? `History (${pendingCount})` : "History" },
+                  { id: "data", label: "Factory Data" },
+                  { id: "logs", label: "Logs" },
+                ]}
+              />
             </div>
           </nav>
 
@@ -1891,20 +2389,23 @@
                   </div>
 
                   {resolution && (
-                    <div className="rounded-xl bg-indigo-50/70 border border-indigo-200 px-4 py-2.5 text-xs text-indigo-900 flex items-center justify-between">
-                      <span><strong>Identified Disruption:</strong> {resolution.match_reason}</span>
-                      <span className="font-mono text-[11px] bg-white px-2 py-0.5 rounded border border-indigo-200">
-                        {resolution.disruption_id}
-                      </span>
-                    </div>
+                    <Alert
+                      tone="info"
+                      action={
+                        <span className="font-mono text-[11px] bg-white px-2.5 py-1 rounded-md border border-sky-200 text-sky-900">
+                          {resolution.disruption_id}
+                        </span>
+                      }
+                    >
+                      <AlertTitle className="text-xs">Identified Disruption</AlertTitle>
+                      <AlertDescription className="text-xs">{resolution.match_reason}</AlertDescription>
+                    </Alert>
                   )}
 
                   {clarification && (
-                    <div className="rounded-xl border border-amber-300 bg-amber-50/80 p-4 space-y-3">
-                      <div>
-                        <div className="text-xs font-bold text-amber-950">More Details Required (No Assumptions Made)</div>
-                        <p className="text-xs text-amber-800 mt-0.5">{clarification.message}</p>
-                      </div>
+                    <Alert tone="warning">
+                      <AlertTitle className="text-xs font-semibold">More Details Required (No Assumptions Made)</AlertTitle>
+                      <AlertDescription className="text-xs mb-3">{clarification.message}</AlertDescription>
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         {(!clarification.detected_type || clarification.missing_fields.includes("disruption_type")) && (
                           <div>
@@ -2022,15 +2523,15 @@
                           Cancel
                         </PressButton>
                       </div>
-                    </div>
+                    </Alert>
                   )}
                 </section>
 
                 {errorMsg && (
-                  <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 flex items-center justify-between">
-                    <span>{errorMsg}</span>
-                    <button onClick={() => setErrorMsg(null)} className="text-xs font-semibold underline">Dismiss</button>
-                  </div>
+                  <Alert tone="danger" dismissible onDismiss={() => setErrorMsg(null)}>
+                    <AlertTitle className="text-xs">Action Required</AlertTitle>
+                    <AlertDescription className="text-xs">{errorMsg}</AlertDescription>
+                  </Alert>
                 )}
 
                 {/* Clickable 5-Step Flow Bar */}
@@ -2093,12 +2594,14 @@
                       </div>
 
                       {((st.capacity_risks?.length > 0) || (st.material_risks?.length > 0)) && (
-                        <div className="rounded-xl border border-amber-200/80 bg-amber-50/40 p-3.5 text-xs space-y-1">
-                          <div className="font-semibold text-amber-950">Identified Operational Risks</div>
-                          {(st.capacity_risks || []).concat(st.material_risks || []).map((r, i) => (
-                            <div key={i} className="text-amber-900">• {r}</div>
-                          ))}
-                        </div>
+                        <Alert tone="warning">
+                          <AlertTitle className="text-xs font-semibold">Identified Operational Risks</AlertTitle>
+                          <div className="mt-1 space-y-0.5 text-xs text-neutral-700">
+                            {(st.capacity_risks || []).concat(st.material_risks || []).map((r, i) => (
+                              <div key={i}>• {r}</div>
+                            ))}
+                          </div>
+                        </Alert>
                       )}
                     </section>
 
@@ -2163,46 +2666,49 @@
                       )}
 
                       {st.status === "PENDING_APPROVAL" && (
-                        <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-4 space-y-3">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="text-sm font-semibold text-amber-950">
-                              Do you want to approve this revised schedule?
+                        <Alert tone="warning">
+                          <div className="space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <AlertTitle className="text-sm font-semibold">Do you want to approve this revised schedule?</AlertTitle>
+                                <AlertDescription className="text-xs">Human planner sign-off is required before finalizing.</AlertDescription>
+                              </div>
+                              <div className="flex items-center gap-2 text-xs">
+                                <span className="text-zinc-600">Reviewer:</span>
+                                <input
+                                  type="text"
+                                  value={approver}
+                                  onChange={(e) => setApprover(e.target.value)}
+                                  className="px-2.5 py-1 rounded-lg border border-zinc-300 bg-white text-xs font-medium w-32"
+                                />
+                              </div>
                             </div>
-                            <div className="flex items-center gap-2 text-xs">
-                              <span className="text-zinc-600">Reviewer:</span>
-                              <input
-                                type="text"
-                                value={approver}
-                                onChange={(e) => setApprover(e.target.value)}
-                                className="px-2.5 py-1 rounded-lg border border-zinc-300 bg-white text-xs font-medium w-32"
-                              />
-                            </div>
-                          </div>
 
-                          <div className="flex flex-wrap items-center gap-2.5">
-                            <PressButton variant="success" onClick={handleApprove} loading={loadingDecision}>
-                              Approve Plan
-                            </PressButton>
-                            <PressButton variant="soft" onClick={() => setShowRejectBox(!showRejectBox)}>
-                              Request Changes
-                            </PressButton>
-                          </div>
-
-                          {showRejectBox && (
-                            <div className="flex flex-col sm:flex-row gap-2 pt-1">
-                              <input
-                                type="text"
-                                value={rejectReason}
-                                onChange={(e) => setRejectReason(e.target.value)}
-                                placeholder="Tell the agent what to improve (e.g., Minimize setups)..."
-                                className="flex-1 px-3 py-2 rounded-xl border border-zinc-300 bg-white text-sm"
-                              />
-                              <PressButton variant="danger" onClick={handleReject} loading={loadingDecision}>
-                                Reject & Revise
+                            <div className="flex flex-wrap items-center gap-2.5">
+                              <PressButton variant="success" onClick={handleApprove} loading={loadingDecision}>
+                                Approve Plan
+                              </PressButton>
+                              <PressButton variant="soft" onClick={() => setShowRejectBox(!showRejectBox)}>
+                                Request Changes
                               </PressButton>
                             </div>
-                          )}
-                        </div>
+
+                            {showRejectBox && (
+                              <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                                <input
+                                  type="text"
+                                  value={rejectReason}
+                                  onChange={(e) => setRejectReason(e.target.value)}
+                                  placeholder="Tell the agent what to improve (e.g., Minimize setups)..."
+                                  className="flex-1 px-3 py-2 rounded-xl border border-zinc-300 bg-white text-sm"
+                                />
+                                <PressButton variant="danger" onClick={handleReject} loading={loadingDecision}>
+                                  Reject & Revise
+                                </PressButton>
+                              </div>
+                            )}
+                          </div>
+                        </Alert>
                       )}
 
                       {/* 4. Detailed Schedule Produced */}
