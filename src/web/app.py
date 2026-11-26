@@ -235,11 +235,11 @@ def build_kg_view(disruption_id: str, state: Dict[str, Any]) -> Dict[str, Any]:
     affected_orders = set(state.get("affected_orders", []))
 
     disr_details = state.get("disruption_details") or {}
-    if disr_details.get("affected_machine"):
-        affected_machines.add(disr_details["affected_machine"])
+    if disr_details.get("affected_machine_id") or disr_details.get("affected_machine"):
+        affected_machines.add(disr_details.get("affected_machine_id") or disr_details.get("affected_machine"))
     affected_materials = set()
-    if disr_details.get("affected_material"):
-        affected_materials.add(disr_details["affected_material"])
+    if disr_details.get("affected_material_id") or disr_details.get("affected_material"):
+        affected_materials.add(disr_details.get("affected_material_id") or disr_details.get("affected_material"))
 
     nodes_map: Dict[str, Dict[str, Any]] = {}
     edges: List[Dict[str, Any]] = []
@@ -290,6 +290,10 @@ def build_kg_view(disruption_id: str, state: Dict[str, Any]) -> Dict[str, Any]:
         for _, tgt, edata in g.out_edges(disruption_id, data=True):
             if tgt in nodes_map:
                 nodes_map[tgt]["relevant"] = True
+                if nodes_map[tgt]["type"] == "Machine":
+                    affected_machines.add(tgt)
+                elif nodes_map[tgt]["type"] == "Material":
+                    affected_materials.add(tgt)
                 add_edge(disruption_id, tgt, edata.get("relationship", "AFFECTS"), True)
 
     # Ensure state-discovered machines/materials also link from disruption

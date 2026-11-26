@@ -127,6 +127,17 @@ class TestWebGUI(unittest.TestCase):
         self.assertNotIn("machine_id", data3["clarification"]["missing_fields"])
         self.assertIn("duration_days", data3["clarification"]["missing_fields"])
 
+    def test_material_shortage_kg_edges_highlighted(self):
+        """Verify Material -> Product (BOM_FOR) edges are marked relevant for material shortages."""
+        res = self.client.post(
+            "/api/plan",
+            json={"disruption_id": "MAT-001-D1", "thread_id": "web-mat-kg"},
+        )
+        self.assertEqual(res.status_code, 200)
+        edges = res.json()["knowledge_graph"]["edges"]
+        bom_edges = [e for e in edges if e["source"].startswith("MAT-") and e["label"] == "BOM_FOR" and e["relevant"]]
+        self.assertGreater(len(bom_edges), 0)
+
     def test_plan_reject_and_approve_lifecycle_via_api(self):
         # 1. Trigger plan
         res_plan = self.client.post("/api/plan", json={"disruption_id": "MAC-001-D1", "thread_id": "web-inv-1"})
