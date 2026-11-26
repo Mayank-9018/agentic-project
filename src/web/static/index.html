@@ -1162,16 +1162,13 @@
           <nav className="sticky top-0 z-30 border-b border-zinc-200/90 bg-white/90 backdrop-blur-md">
             <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
               <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-zinc-900 to-zinc-700 text-white flex items-center justify-center font-bold text-sm shadow-sm">
-                  AI
-                </div>
                 <div>
                   <div className="flex items-center gap-2">
                     <h1 className="text-sm sm:text-base font-bold tracking-tight text-zinc-900">
                       Production Scheduling Assistant
                     </h1>
                     <span className="hidden md:inline-flex px-2 py-0.5 rounded-md bg-zinc-100 text-zinc-600 font-mono text-[11px] border border-zinc-200">
-                      {statusInfo?.factory?.factory_id || "IN-ELEC-01"} · {statusInfo?.mode || "Offline Mock"}
+                      Model: {statusInfo?.gemini_model_id || "gemini-2.0-flash-lite"}
                     </span>
                   </div>
                   <p className="text-[11px] text-zinc-500 hidden sm:block">
