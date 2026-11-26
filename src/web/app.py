@@ -26,6 +26,7 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 class PlanRequest(BaseModel):
     disruption_id: Optional[str] = Field(default=None, description="Explicit Disruption ID (optional if prompt is given)")
     prompt: Optional[str] = Field(default=None, description="Plain-language description of what happened on the shop floor")
+    model_id: Optional[str] = Field(default=None, description="Selected LLM model ID")
     thread_id: Optional[str] = Field(default=None, description="Optional investigation thread ID")
     max_iterations: int = Field(default=4, ge=1, le=10)
     max_tool_calls: int = Field(default=10, ge=1, le=30)
@@ -451,8 +452,17 @@ def create_app(
         version="1.1.0",
     )
 
-    def _get_agent(max_iterations: int = 4, max_tool_calls: int = 10) -> ProductionSchedulingAgent:
-        llm = LLMClient(mock_mode=mock_mode) if mock_mode is not None else None
+    def _get_agent(
+        max_iterations: int = 4,
+        max_tool_calls: int = 10,
+        model_id: Optional[str] = None,
+    ) -> ProductionSchedulingAgent:
+        if mock_mode is not None:
+            llm = LLMClient(model_id=model_id, mock_mode=mock_mode)
+        elif model_id:
+            llm = LLMClient(model_id=model_id)
+        else:
+            llm = None
         return ProductionSchedulingAgent(
             db_path=db_path,
             llm_client=llm,
@@ -562,7 +572,7 @@ def create_app(
         settings = get_settings()
         repo = FactoryDataRepository(settings.resolve_dataset_path())
 
-        agent = _get_agent(max_iterations=req.max_iterations, max_tool_calls=req.max_tool_calls)
+        agent = _get_agent(max_iterations=req.max_iterations, max_tool_calls=req.max_tool_calls, model_id=req.model_id)
         inv_id = req.thread_id or f"inv-{uuid.uuid4().hex[:8]}"
         resolution_info: Optional[Dict[str, Any]] = None
         target_disruption_id = req.disruption_id

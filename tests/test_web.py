@@ -32,6 +32,11 @@ class TestWebGUI(unittest.TestCase):
         self.assertIn("LogsPage", res_html.text)
         self.assertIn("Disruption Impact: What Will Be Affected", res_html.text)
         self.assertIn("What Changed & Why", res_html.text)
+        self.assertIn("ModelPicker", res_html.text)
+        self.assertIn("Gemini 3.5 Flash Lite", res_html.text)
+        self.assertIn("Gemini 3.8 Flash", res_html.text)
+        self.assertIn("Gemini 4 Argon", res_html.text)
+        self.assertIn("Gemini 4 Hydrogen", res_html.text)
 
         res_status = self.client.get("/api/status")
         self.assertEqual(res_status.status_code, 200)
