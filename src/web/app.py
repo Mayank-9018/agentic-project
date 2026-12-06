@@ -443,7 +443,6 @@ def build_schedule_narrative(state: Dict[str, Any]) -> Dict[str, Any]:
 
 def create_app(
     db_path: Optional[Path | str] = None,
-    mock_mode: Optional[bool] = None,
 ) -> FastAPI:
     """Create and configure the FastAPI application."""
     web_app = FastAPI(
@@ -457,12 +456,7 @@ def create_app(
         max_tool_calls: int = 10,
         model_id: Optional[str] = None,
     ) -> ProductionSchedulingAgent:
-        if mock_mode is not None:
-            llm = LLMClient(model_id=model_id, mock_mode=mock_mode)
-        elif model_id:
-            llm = LLMClient(model_id=model_id)
-        else:
-            llm = None
+        llm = LLMClient(model_id=model_id) if model_id else None
         return ProductionSchedulingAgent(
             db_path=db_path,
             llm_client=llm,
@@ -501,7 +495,7 @@ def create_app(
             }
         return {
             "gemini_model_id": settings.gemini_model_id,
-            "mode": "Offline Mock" if (mock_mode is True or not settings.is_gemini_configured()) else "Live Gemini",
+            "mode": "Live Gemini" if settings.is_gemini_configured() else "API Key Missing",
             "factory": factory_info,
         }
 

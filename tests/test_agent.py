@@ -19,7 +19,7 @@ class TestLangGraphAgent(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.mkdtemp()
         self.db_path = Path(self.temp_dir) / "test_checkpoints.db"
-        self.llm = LLMClient(mock_mode=True)
+        self.llm = LLMClient()
         self.agent = ProductionSchedulingAgent(
             db_path=self.db_path,
             llm_client=self.llm,
@@ -109,13 +109,10 @@ class TestLangGraphAgent(unittest.TestCase):
         self.assertEqual(saved_state["status"], "COMPLETED")
         self.assertEqual(len(saved_state["evidence_items"]), len(res["evidence_items"]))
 
-    def test_mock_llm_mode_works_without_api_key(self):
-        """Test that Mock LLM mode functions deterministically with no Gemini credentials."""
-        mock_client = LLMClient(api_key=None, mock_mode=True)
-        decision = mock_client.plan_next_step("MAC-001-D1", 1, [], [], [])
-        self.assertIsInstance(decision, ToolCallDecision)
-        self.assertFalse(decision.is_investigation_complete)
-        self.assertGreater(len(decision.tool_calls), 0)
+    def test_missing_api_key_raises_error(self):
+        """Test that LLMClient requires a valid GEMINI_API_KEY (no offline fallback)."""
+        with self.assertRaises(ValueError):
+            LLMClient(api_key="")
 
     def test_registry_contains_operational_kg_and_rag_tools(self):
         """Verify the unified registry houses tools from all three architectural layers."""

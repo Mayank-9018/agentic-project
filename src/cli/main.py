@@ -60,7 +60,7 @@ def status() -> None:
     cfg_table.add_row("Gemini Model ID", settings.gemini_model_id)
     cfg_table.add_row(
         "Gemini API Key",
-        "[green]Configured[/green]" if settings.is_gemini_configured() else "[dim yellow]Not Set (Offline mode available)[/dim yellow]"
+        "[green]Configured[/green]" if settings.is_gemini_configured() else "[bold red]Not Set (GEMINI_API_KEY required)[/bold red]"
     )
     cfg_table.add_row("Dataset Directory", str(dataset_path))
     cfg_table.add_row("Default Dispatch Rule", settings.default_schedule_rule)

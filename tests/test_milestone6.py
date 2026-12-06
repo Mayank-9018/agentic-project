@@ -17,7 +17,7 @@ class TestMilestone6APSAndApproval(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.mkdtemp()
         self.db_path = Path(self.temp_dir) / "test_m6_checkpoints.db"
-        self.llm = LLMClient(mock_mode=True)
+        self.llm = LLMClient()
         self.agent = ProductionSchedulingAgent(
             db_path=self.db_path,
             llm_client=self.llm,

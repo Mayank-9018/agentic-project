@@ -15,7 +15,7 @@ class TestWebGUI(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.mkdtemp()
         self.db_path = Path(self.temp_dir) / "test_web.db"
-        self.web_app = create_app(db_path=self.db_path, mock_mode=True)
+        self.web_app = create_app(db_path=self.db_path)
         self.client = TestClient(self.web_app)
 
     def tearDown(self):
@@ -42,7 +42,7 @@ class TestWebGUI(unittest.TestCase):
         self.assertEqual(res_status.status_code, 200)
         data = res_status.json()
         self.assertEqual(data["factory"]["factory_id"], "IN-ELEC-01")
-        self.assertEqual(data["mode"], "Offline Mock")
+        self.assertEqual(data["mode"], "Live Gemini")
 
         res_dis = self.client.get("/api/disruptions?limit=5")
         self.assertEqual(res_dis.status_code, 200)
